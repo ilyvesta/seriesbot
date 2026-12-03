@@ -1,0 +1,7 @@
+# Note: the package is "kurigram" (NOT "kurigramx", a different project).
+kurigram==2.2.25
+pymongo>=4.13,<5
+aiohttp>=3.10,<4
+
+# Native Telegram AES acceleration (Kurigram 2.2.25 fast extra uses this version).
+tgcrypto==1.2.5
