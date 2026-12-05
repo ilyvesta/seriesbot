@@ -494,8 +494,8 @@ async def missing_all_screen(ctx,sid,season):
     return "\n".join(lines),rows
 
 
-async def episode_screen(ctx,sid,season,episode,back_results=False,back_discover=None,exact=False,exact_page=0):
-    files=await ctx.series_catalog.show_files(sid,season) if exact else (await _show_files(ctx,sid,season) if season else await _show_files(ctx,sid))
+async def episode_screen(ctx,sid,season,episode,back_results=False,back_discover=None,exact=False,exact_page=0,strict_season=False):
+    files=await ctx.series_catalog.show_files(sid,season) if exact else (await _show_files(ctx,sid,season) if season or strict_season else await _show_files(ctx,sid))
     versions=sorted([f for f in files if f.kind!="pack" and episode in f.episodes and (f.ext or "").lower() not in SUB_EXTS and not getattr(f,"special",False)],key=_index_order,reverse=True)
     if exact:
         from anime import episode_version
@@ -1501,15 +1501,10 @@ def _reparse_reading(old, promos, rules=None):
 
     The single reading used by /reparse and by /identities, so they can never disagree about what counts
     as an identity conflict."""
-    from parse import parse_series, strip_title_groups, enrich_from_caption
-    from series_catalog import _strip_custom_promos, _parse_series_text, is_generic_media_name
-    parsed=(parse_series("", rules=rules) if is_generic_media_name(old.name) else parse_series(_strip_custom_promos((old.name or "").strip(),promos), rules=rules))
-    from_name=parsed.kind in ("episode","pack") and bool(parsed.show)
-    if not from_name and old.caption:
-        cap_parsed=_parse_series_text(old.caption,promos,rules=rules)
-        if cap_parsed.kind in ("episode","pack") and cap_parsed.show or not parsed.hint:
-            parsed=cap_parsed
-    elif from_name and old.caption:
+    from parse import strip_title_groups, enrich_from_caption
+    from series_catalog import _resolve_parsed
+    parsed, generic = _resolve_parsed(old.name, old.caption, promos, rules=rules)
+    if parsed.kind in ("episode", "pack") and not parsed.from_caption and not generic and old.caption:
         parsed=enrich_from_caption(parsed,old.name or "",old.caption)
     if parsed.kind not in ("episode","pack") or not parsed.show:
         return (parsed if getattr(parsed,"hint","") else None),None
@@ -2163,17 +2158,21 @@ async def auto_index(ctx,m):
 
 async def showinfo_report(ctx, text):
     """Diagnostic: how the bot stores and now reads the files of a show (for odd titles)."""
-    from parse import parse_series, strip_title_groups
-    from series_catalog import _strip_custom_promos
-    promos=(await ctx.settings()).get("series_promos",[])
+    from parse import parse_series, strip_title_groups, enrich_from_caption
+    from series_catalog import _strip_custom_promos, effective_promos
+    settings=await ctx.settings(); promos=effective_promos(settings.get("series_promos",[])); rules=settings.get("parser_rules")
     files=await ctx.series_catalog.sample_files_by_show(text,5)
     if not files: return f"No stored file has a show title containing '{text}'."
     lines=[f"Sample of {len(files)} stored files for '{text}':"]
     for f in files:
-        p=parse_series(_strip_custom_promos((f.name or "").strip(),promos))
-        now=strip_title_groups(p.show,promos) if p.show else "(unreadable)"
-        lines.append(f"\nFile name: {f.name}\nStored show: {f.show} · S{f.season} E{list(f.episodes)}\nRead now as: {now} · S{p.season} E{list(p.episodes)} · group {p.group}")
-    lines.append("\nIf 'Read now' is right and only the stored show NAME carries a promo prefix (e.g. 'Brewfiles Band Of Brothers'), preview the fix with /fixpromoshows dry (reparse never renames shows). If both are wrong, send me these lines.")
+        p=parse_series(_strip_custom_promos((f.name or "").strip(),promos),rules=rules)
+        now=strip_title_groups(p.show,promos) if p.show else "(series identity unresolved)"
+        flags=", ".join((*p.rule_hits, *((p.hint,) if p.hint else ())))
+        enriched=enrich_from_caption(p,f.name,f.caption) if f.caption else p
+        if "caption_conflict" in enriched.rule_hits: flags=(flags+", " if flags else "")+"caption_conflict"
+        lines.append(f"\nFile name: {f.name}\nStored show: {f.show} · S{f.season} E{list(f.episodes)}\nRead now as: {now} · S{p.season} E{list(p.episodes)} · group {p.group}"
+                     +(f"\nFlags: {flags}" if flags else "")+f"\nPost: {f.channel}:{f.message_id}")
+    lines.append("\n/repair show <stored title> previews file-specific corrections. /repair end dry handles completion markers. /repair run CHANNEL:FROM-TO | TITLE handles known episode-title runs. Uncertain readings stay for review.")
     return "\n".join(lines)[:3900]
 
 
@@ -3203,7 +3202,7 @@ async def db_switch_report(ctx, mode="status") -> str:
 # ---------------------------------------------------------------------------------------------
 # /skipruns: find runs of consecutive unidentified episodes that can be adopted in one go
 # ---------------------------------------------------------------------------------------------
-_RUN_CODES = ("no_episode_marker", "unsupported_episode_format", "legacy_unclassified")
+_RUN_CODES = ("no_episode_marker", "unsupported_episode_format", "legacy_unclassified", "episode_title_only")
 
 
 def _name_shape(name: str) -> str:
@@ -3588,7 +3587,21 @@ def summarize_show_updates(records: list) -> str:
     return summary[:160]
 
 
-async def open_show_by_id(ctx, show, uid: int, sid: str) -> None:
+def parse_web_selection(arg):
+    """Public link: ws_<show id>_<season>_<quality | all | e<number>>."""
+    m = re.fullmatch(r"ws_([a-f0-9]{12})_(\d{1,4})_(unknown|all|\d{2,4}p|4[kK]|e\d{1,5})", arg)
+    if not m:
+        return None
+    sid, season, choice = m.groups()
+    selection = {"season": int(season)}
+    if choice.startswith("e"):
+        selection["episode"] = int(choice[1:])
+    elif choice != "all":
+        selection["resolution"] = choice
+    return sid, selection
+
+
+async def open_show_by_id(ctx, show, uid: int, sid: str, season=None, resolution=None, episode=None) -> None:
     if not getattr(ctx, "ready", True) or getattr(ctx, "series_catalog", None) is None:
         await show("The catalogue is warming up. Please try again in a moment.")
         return
@@ -3597,7 +3610,14 @@ async def open_show_by_id(ctx, show, uid: int, sid: str) -> None:
     if not d:
         await show("That show isn't in the catalogue yet.")
         return
-    t, r = await show_screen(ctx, target, uid=uid)
+    if season is None:
+        t, r = await show_screen(ctx, target, uid=uid)
+    elif episode is not None:
+        t, r = await episode_screen(ctx, target, season, episode, strict_season=True)
+    elif resolution is not None:
+        t, r = await resolution_screen(ctx, target, season, resolution)
+    else:
+        t, r = await season_screen(ctx, target, season, uid=uid)
     sent = await show(t, r)
     if sent:
         now = time.monotonic()

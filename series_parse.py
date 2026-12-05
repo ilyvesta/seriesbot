@@ -89,7 +89,7 @@ _YEAR_X_EP = re.compile(r"(?i)(?<![A-Za-z0-9])((?:19|20)\d{2})\s*[x×]\s*0*(\d{1
 _S_S_TYPO = re.compile(r"(?i)(?<![A-Za-z0-9])S0*(\d{1,2})S0*(\d{1,3})(?![A-Za-z0-9])")                  # encoder typo "S01S01" for S01E01
 _S_X_EP = re.compile(r"(?i)(?<![A-Za-z0-9])S0*(\d{1,2})X0*(\d{1,3})(?![A-Za-z0-9])")                    # "S03X02" (never "S01 x264")
 _NUM_BEFORE_EP = re.compile(r"(?i)(?<![A-Za-z0-9])0*(\d{1,3})\s*(?:серия|серии|серія|episodes?|cap[ií]tulo)(?![A-Za-z0-9\u0400-\u04FF])")
-_SCENE_SSEE = re.compile(r"(?i)^(?P<title>.+?)\s+0*(?P<s>\d{1,2})(?P<e>\d{2})\s+(?:hdtv|pdtv|dsr)(?![A-Za-z0-9])")  # house.of.lies.409.hdtv-lol
+_SCENE_SSEE = re.compile(r"(?i)^(?P<title>.+?)\s+0*(?P<s>\d{1,2})(?P<e>\d{2})\s+(?:hdtv|pdtv|dsr|ystv)(?![A-Za-z0-9])")  # house.of.lies.409.hdtv-lol
 _SS_EP = re.compile(r"(?i)(?<![A-Za-z0-9])SS0*(\d{1,2})E0*(\d{1,3})(?![A-Za-z0-9])")                       # steven.universe.ss03e01
 _S_DOT_EP = re.compile(r"(?i)(?<![A-Za-z0-9])S0*(\d{1,2})\.0*(\d{1,3})(?![A-Za-z0-9]|\.\d)\.?")                         # "S4.01. Attack On Titan", "S4.16 Attack On Titan"
 _S_DASH_SPACE_EP = re.compile(r"(?i)(?<![A-Za-z0-9])S0*(\d{1,2})-\s+0*(\d{1,3})(?![A-Za-z0-9])")          # "S2- 5 Too Hot To Handle"
@@ -343,6 +343,47 @@ def parse_series(raw: str, rules=None) -> SeriesParsed:
     rule_cfg = normalize_parser_rules(rules) if rules is not None else get_active_parser_rules()
     rule_hits: list[str] = []
     name = unicodedata.normalize("NFC", raw)
+    # Only real document/audio/image extensions are excluded; subtitles and
+    # season archives retain their existing catalogue behaviour.
+    raw_ext = name.rsplit(".", 1)[-1].casefold() if "." in name else ""
+    if raw_ext in NON_INDEXABLE_EXTS and raw_ext not in SUB_EXTS | {"idx"}:
+        return SeriesParsed(raw=raw, kind="none", ext=raw_ext.upper(), hint="non_video_file")
+    # Opaque recorder/export names must not become fictional series.
+    if re.fullmatch(r"(?i)(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?:[._ -][a-z0-9]+)*\.(?:mkv|mp4|avi|webm)", name) or re.fullmatch(r"\d{10}[_-]\d+(?:\.[a-zA-Z0-9]+)?", name):
+        return SeriesParsed(raw=raw, kind="none", hint="insufficient_title_information")
+    name = re.sub(r"(?i)\.(mp4|mkv|avi)\1$", r".\1", name)
+    # Split glued resolution/codec and Unicode multiplication codec spellings.
+    name = re.sub(r"(?i)(?<![A-Za-z0-9])((?:2160|1440|1080|720|576|540|480|360|240)p)([xh]26[45])(?![A-Za-z0-9])", r"\1 \2", name)
+    name = re.sub(r"(?<![A-Za-z0-9])×(26[45])(?![A-Za-z0-9])", r"x\1", name)
+    # A known uploader preceded by accidental prose, not a global 'is' blacklist.
+    name = re.sub(r"(?i)^is\s+(?=@ADrama_Lovers[._ -])", "", name)
+    # Unix timestamp prefix, only if a readable title and explicit episode follow.
+    tm_prefix = re.match(r"^(1[3-9]\d{8}|2[0-2]\d{8})[._ -]+(?P<rest>.+)$", name)
+    if tm_prefix and (_S_EP.search(tm_prefix.group("rest")) or _EP_WORD.search(tm_prefix.group("rest"))) and re.search(r"[A-Za-z]{3,}", tm_prefix.group("rest")):
+        name = tm_prefix.group("rest"); rule_hits.append("timestamp_prefix")
+    # Export formats observed in the single-file-show audit. These are
+    # deliberately anchored, not a generic removal of leading title numbers.
+    if re.fullmatch(r"(?i)(?:(?:S0S|SND|MA)-[\w.]+\s+)?\d+(?:TAM)?[._ ]+hls[-_]\d+\.(?:mkv|mp4|avi)", name) or re.fullmatch(r"(?i)\d{2}\.\d{2}\.\d{4}[_ ]\d{2}\.\d{2}\.\d{2}[_ ]REC(?:\(\d+\))*\.mp4", name):
+        return SeriesParsed(raw=raw, kind="none", hint="insufficient_title_information")
+    lead_index = re.match(r"(?i)^\d{1,3}[._ -]+(?P<title>Pyaar[._ ]+Lafzon[._ ]+Mein[._ ]+Kahan|Gulperi[._ ]+en[._ ]+Español|En[._ ]+El[._ ]+Corazón[._ ]+De[._ ]+La[._ ]+Ciudad|Gokusen|My[._ ]+Babysitter'?s[._ ]+a[._ ]+Vampire)(?=[._ -])", name)
+    if lead_index and (_S_EP.search(name) or _EP_WORD.search(name.replace("_", " "))):
+        name = name[lead_index.start("title"):]; rule_hits.append("numbered_upload_prefix")
+    # The Hamish Macbeth export stores a season at the end and an episode
+    # index at the beginning. Preserve all other leading-number titles.
+    hm_name = re.match(r"(?i)^0?(\d{1,2})\.\s+Hamish Macbeth-.+-S(\d{1,2})\.(avi|mkv|mp4)$", name)
+    if hm_name and int(hm_name[1])>0 and int(hm_name[2])>0:
+        name = f"Hamish Macbeth S{int(hm_name[2])}E{int(hm_name[1])}.{hm_name[3]}"
+        rule_hits.append("numbered_hamish_macbeth")
+    # Dated talk-show export: the number after the date is a list position,
+    # not part of the show title; guests remain outside the identity.
+    dt = re.match(r"(?i)^((?:19|20)\d{2})[._-](\d{2})[._-](\d{2})[._ ]+\d{1,2}[._ ]+(The[._ ]+Daily[._ ]+Show|Saturday[._ ]+Night[._ ]+Live|Last[._ ]+Week[._ ]+Tonight|Real[._ ]+Time|Jimmy[._ ]+Kimmel[._ ]+Live|Late[._ ]+Night[._ ]+Seth[._ ]+Meyers|The[._ ]+Late[._ ]+Late[._ ]+Show[._ ]+James[._ ]+Corden|The[._ ]+Late[._ ]+Show[._ ]+Stephen[._ ]+Colbert|The[._ ]+Tonight[._ ]+Show[._ ]+Jimmy[._ ]+Fallon)(?=[._ (]|$)", name)
+    if dt:
+        display = re.sub(r"[._]+", " ", dt[4])
+        # Use the recognizable programme title only; do not infer guest identity.
+        ext_dt = name.rsplit(".", 1)[-1]
+        if ext_dt.casefold() in VIDEO_EXTS:
+            name = f"{display} {dt[1]}-{dt[2]}-{dt[3]}.{ext_dt}"
+            rule_hits.append("dated_programme_prefix")
     # Detect whether the original filename letters are ALL-UPPERCASE (used to avoid
     # mistaking all-caps filenames like "PLATINUM.END.S01E01" for an explicit END marker).
     raw_letters = re.findall(r"[A-Za-z]", re.sub(r"\.[A-Za-z0-9]{2,4}$", "", name))
@@ -370,6 +411,13 @@ def parse_series(raw: str, rules=None) -> SeriesParsed:
         uploader = _up.name
         if _up.dotted:
             name = re.sub(r"(?<=[^\s.])\.(?=[^\s.])", " ", name)
+    if uploader == "ADrama_Lovers":
+        # Explicitly documented uploader's number-first Sketch releases.
+        sk = re.match(r"(?i)^(?:END[._ -]+)?(?:E(?:P)?|)(\d{1,2})[._ -]+Sketch[._ -]+2018(?=[._ -]|$)", name)
+        if sk:
+            if name.upper().startswith("END") and rule_cfg.get("builtin_end", True): rule_hits.append("finale_end")
+            name = f"Sketch (2018) E{int(sk.group(1))} " + name[sk.end():]
+            rule_hits.append("uploader_sketch")
     name, _obf = deobfuscate_programme(name)
     if uploader == "ADL-DRAMA":                       # "E16.END.<title>.2009.540p.ADL-DRAMA™": END and the group tag are not title
         name = re.sub(r"(?i)(?<=\d)[._ ]END(?=[._ ])", " ", name)
@@ -443,6 +491,8 @@ def parse_series(raw: str, rules=None) -> SeriesParsed:
     )
     if handle_episode and handle_episode.group("title").strip():
         name = f"{handle_episode.group('title').strip()} - {int(handle_episode.group('episode'))}"
+    if re.search(r"(?i)@(THLakorn|Fanszz(?:EX)?)(?![A-Za-z0-9_])", name):
+        name = re.sub(r"(?i)[._\s~]+(?:CV|MS|MY)[._\s~]*(?=(?:@(THLakorn|Fanszz(?:EX)?)(?![A-Za-z0-9_])|$))", " ", name)
     name = _PROMO_WORDS.sub(" ", name)
     # Some Asian-drama/anime uploaders prefix filenames as
     # "@Uploader.E01.Show.Title...". The generic @handle expression accepts
@@ -620,6 +670,10 @@ def parse_series(raw: str, rules=None) -> SeriesParsed:
     if not episodes:
         sm = _SCENE_SSEE.match(text)                           # TV-capture sources only (hdtv/pdtv/dsr): 409 = S04E09
         if sm and 1 <= int(sm.group("s")) <= 30 and int(sm.group("e")) >= 1:
+            compact = int(sm.group("s") + sm.group("e"))
+            if 1900 <= compact <= 2099:
+                return SeriesParsed(raw=raw, kind="none", show=canonical_title(_smart_case(sm.group("title").strip())),
+                                    year=compact, ext=ext, hint="year_collision")
             season = int(sm.group("s")); episodes = [int(sm.group("e"))]; spans.append((sm.end("title"), sm.end()))
     if not episodes:
         tm = _TR_EP.search(text)               # "Kalp Yarası 32 Bölüm [5 Parça]"
@@ -665,7 +719,15 @@ def parse_series(raw: str, rules=None) -> SeriesParsed:
             episodes = [int(mv.group(1))]; spans.append(mv.span())
     if not episodes:
         em = _EP_WORD.search(text)
-        if em: episodes = _nums(em.group(1), em.group(2)); spans.append(em.span())
+        if em:
+            collision = (em.group(2) and not text[:em.start()].strip(" -–—:|,._()[]#")
+                         and re.search(r"\s[-–]\s+\d+$", em.group(0))
+                         and re.match(r"(?i)\s+(?:hours?|minutes?|days?|seconds?)\b", text[em.end():]))
+            if collision:
+                return SeriesParsed(raw=raw, kind="none", season=0, episodes=(int(em.group(1)),),
+                                    ep_title=text[em.start(2):].strip(), ext=ext, hint="episode_title_only",
+                                    rule_hits=("range_collision",))
+            episodes = _nums(em.group(1), em.group(2)); spans.append(em.span())
     if not episodes:
         hm = _HASH_EP.search(text)
         if hm: episodes = [int(hm.group(1))]; spans.append(hm.span())
@@ -785,6 +847,14 @@ def parse_series(raw: str, rules=None) -> SeriesParsed:
         year = year or int(ym.group(1)); title = title[:ym.start()].strip(" -–—:|,.")
         year_stripped_from_title = True
 
+    # A leading END is a completion marker only on the episode-first side of
+    # the marker.  Never strip the title-first "End ..." or protected names.
+    if (rule_cfg.get("builtin_end", True) and merged and not text[:merged[0][0]].strip(" -–—:|,._()[]#")
+            and title_seg is segs[-1] and re.match(r"^END[\s._-]+\S", title)
+            and not raw_all_upper and not re.match(r"(?i)^END[\s._-]+(?:OF\b|GAME\b)", title)
+            and not is_protected_title(title, rule_cfg)):
+        title = re.sub(r"^END[\s._-]+", "", title, count=1)
+        rule_hits.append("finale_end")
     # --- contextual finale / standalone suffix stripping ------------------------
     # Never strip from protected titles (e.g. "Platinum End"), never strip from the middle
     # of a title, and never reduce a title to empty. Context signals (leading episode marker,
@@ -814,7 +884,7 @@ def parse_series(raw: str, rules=None) -> SeriesParsed:
                     rule_hits.append("finale_word")
                     changed_suf = True
                     continue
-            if last_cf == "finale":
+            if last_cf == "finale" or (last_raw == "FINAL" and (uploader or re.search(r"(?i)@(THLakorn|Fanszz(?:EX)?)(?![A-Za-z0-9_])", raw))):
                 if leading_marker or had_trailing_meta or last_raw in ("FINALE", "Finale"):
                     title = " ".join(words[:-1]).strip(" -–—:|,._")
                     rule_hits.append("finale_word")
@@ -837,6 +907,12 @@ def parse_series(raw: str, rules=None) -> SeriesParsed:
                 rule_hits.append(f"custom_suffix:{sw}")
                 changed_suf = True
                 break
+    # In a known uploader format WEB/WEB-D is truncated release metadata.
+    if uploader in ("ADrama_Lovers", "DramaOST") and re.search(r"(?i)(?:\d{3,4}p|[xh]26[45])[^\[\]]*\bWEB(?:-D)?\s*$", name):
+        title = re.sub(r"(?i)\s+WEB(?:-D)?$", "", title).strip()
+        if rule_cfg.get("builtin_end", True) and not is_protected_title(title, rule_cfg):
+            if re.search(r"\sEND$", title):
+                title = title[:-4].strip(); rule_hits.append("finale_end")
     # Re-check trailing year in case stripping END/Finale exposed a trailing year
     ym2 = re.search(r"(?<![A-Za-z0-9])((?:19|20)\d{2})$", title)
     if ym2 and not keep_year and title[:ym2.start()].strip(" -–—:|,."):
@@ -859,8 +935,8 @@ def parse_series(raw: str, rules=None) -> SeriesParsed:
             and re.search(r"\[[^\]]+\]\s*$", re.sub(r"\.[A-Za-z0-9]{2,4}$", "", raw.strip()))
         )
         if not (ym0 or lead_group or _RES_RE.search(raw) or has_bracketed_sep
-                or (re.match(r"(?i)^E\d{1,4}[\s._-]+", text) and re.search(r"[^\W\d_]", title))):
-            return SeriesParsed(raw=raw, kind="none", ext=ext)
+                or (re.match(r"(?i)^E\d{1,4}[\s._-]+", text) and (not re.match(r"(?i)^E\d{1,4}\s*[-–—]", text) or re.match(r"(?i)^E\d{1,4}(?:[-–]\d+|\s*[-–]\s*E\d+)", text)) and re.search(r"[^\W\d_]", title))):
+            return SeriesParsed(raw=raw, kind="none", ext=ext, season=int(season or 0), episodes=tuple(episodes), ep_title=title, hint="episode_title_only")
     if not title or len(title) > 110:
         return SeriesParsed(raw=raw, kind="none", ext=ext)
 
@@ -868,6 +944,9 @@ def parse_series(raw: str, rules=None) -> SeriesParsed:
     after = " ".join(s for s in segs if s is not title_seg)
     tail = title_seg.replace(title, " ", 1) if title in title_seg else ""
     res, source, codec, langs, tags = _meta(" ".join(tech_parts + [after, tail]))
+    if not res or not codec:
+        full_res, _, full_codec, _, _ = _meta(name)
+        res = res or full_res; codec = codec or full_codec
     if not group:
         gm = re.search(r"(?:x26[45]|h26[45]|hevc|web[ .-]?dl|webrip|bluray|bdrip|hdtv|aac\d?|ddp\d?)[ ._-]*-\s*([A-Za-z0-9]{2,20})\s*$", after + " " + tail, re.I)
         if gm and not _is_tech_token(gm.group(1)): group = gm.group(1)
@@ -1010,19 +1089,26 @@ def enrich_from_caption(parsed: "SeriesParsed", name: str, caption: str) -> "Ser
     # Candidate descriptions of the same file: every caption line, and the whole caption.
     cands = [ln.strip() for ln in re.split(r"[\r\n]+", cap) if ln.strip()][:6]
     if len(cands) > 1: cands.append(" ".join(cands))
-    same = None
+    same = None; conflicting_explicit = False
     for cand in cands:
         cp = parse_series(cand)
         if cp.kind not in ("episode", "pack") or not cp.show:
             continue
         a, b = _nk(parsed.show), _nk(cp.show)
         if not a or not b or not (a == b or b.startswith(a) or a.startswith(b)):
+            if cp.explicit: conflicting_explicit = True
             continue
         if parsed.kind == "episode" and cp.kind == "episode":
-            if parsed.season != cp.season and parsed.season != 0 and cp.season != 0: continue
-            if list(parsed.episodes) != list(cp.episodes): continue
+            if (parsed.season != cp.season and parsed.season != 0 and cp.season != 0) or list(parsed.episodes) != list(cp.episodes):
+                if cp.explicit: conflicting_explicit = True
+                continue
         same = cp
         break
+    if same is None and conflicting_explicit:
+        # A clear filename wins; a clearly unrelated caption must not even
+        # contribute resolution or codec metadata. Expose the conflict in diagnostics.
+        from dataclasses import replace as _replace
+        return _replace(parsed, rule_hits=tuple(dict.fromkeys((*parsed.rule_hits,"caption_conflict"))))
     if same is not None:
         if len(_nk(same.show)) > len(_nk(parsed.show)) and _nk(same.show).startswith(_nk(parsed.show)):
             upd["show"] = same.show                                # filename title was cut off

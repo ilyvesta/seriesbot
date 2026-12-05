@@ -242,13 +242,25 @@ def _resolve_parsed(name: str, caption: str, promos=(), rules=None):
     promos=effective_promos(promos)
     name=(name or "").strip(); caption=(caption or "").strip()
     generic_name = is_generic_media_name(name)
+    if "." in name and name.rsplit(".",1)[-1].lower() in NON_INDEXABLE_EXTS - SUB_EXTS:
+        return parse_series(name, rules=rules), generic_name
     if generic_name:
         parsed=_parse_series_text(caption,promos,rules=rules) if caption else parse_series("",rules=rules)
     else:
         parsed=parse_series(_strip_custom_promos(name or caption,promos), rules=rules)
+    if parsed.hint in ("non_video_file", "year_collision"):
+        return parsed, generic_name
     if parsed.kind not in ("episode", "pack") and caption:
         from_caption = _parse_series_text(caption,promos,rules=rules)
-        if from_caption.kind in ("episode","pack") and from_caption.show or not parsed.hint:
+        # For an episode-title-only filename, a conflicting caption must not
+        # attach a different episode. A matching explicit caption can supply the
+        # missing parent identity; otherwise keep the record in skipped review.
+        if parsed.hint == "episode_title_only":
+            if (from_caption.kind == "episode" and from_caption.show and from_caption.explicit
+                    and tuple(from_caption.episodes)==tuple(parsed.episodes)
+                    and (not parsed.season or not from_caption.season or parsed.season==from_caption.season)):
+                parsed = replace(from_caption, from_caption=True)
+        elif from_caption.kind in ("episode","pack") and from_caption.show or not parsed.hint:
             parsed = replace(from_caption, from_caption=True)
     return parsed, generic_name
 

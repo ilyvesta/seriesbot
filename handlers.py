@@ -44,7 +44,7 @@ HTML = ParseMode.HTML
 GROUPS = (ChatType.GROUP, ChatType.SUPERGROUP)
 ADMIN_CMDS = ["perf", "lockstatus", "lockrecover", "indexretry", "anime", "setseries", "setseriesgroup", "setfilmbot", "setseriespicks", "curated", "groupsettings", "donorsettings", "delreq", "setsummary", "seriesdigest", "setseriesupdatechannel", "digestshows", "purgeseries", "stats", "forcesub", "settings", "index", "indexstop", "requests", "misses", "alias", "ban",
               "unban", "dedupe", "skipped", "picks", "customize", "setwelcome", "setabout", "sethelp", "setimage",
-              "clearimage", "setlinks", "clearlinks", "setfooter", "setpicks", "preview", "reparse", "reparsefind", "mergeshows", "dedupeseries", "dedupewhy", "rebuildshows", "seriesaudit", "catalogueaudit", "episodepreview", "aliascheck", "aliasremove", "shortshows", "allowshort", "identities", "showinfo", "renameshow", "locktitle", "parserrules", "linkmovie", "mergeshow", "addpromo", "delpromo", "promos", "stopreparse", "stopmergeshows",
+              "clearimage", "setlinks", "clearlinks", "setfooter", "setpicks", "preview", "reparse", "reparsefind", "mergeshows", "dedupeseries", "dedupewhy", "rebuildshows", "seriesaudit", "catalogueaudit", "episodepreview", "aliascheck", "aliasremove", "shortshows", "allowshort", "identities", "repair", "showinfo", "renameshow", "locktitle", "parserrules", "linkmovie", "mergeshow", "addpromo", "delpromo", "promos", "stopreparse", "stopmergeshows",
               "donor", "setdonate", "setcontact", "audioline", "catchup", "adopt", "images", "survey", "audit", "series_skipped", "skipsearch", "skipinfo", "reclassify", "filmreview", "skippedexport", "fixpromoshows", "fixtitles", "dbsize", "skipruns", "skipclear", "dbswitch", "singleshows", "wwemerge", "autoruns"]
 AD_CHOICES = [0, 5, 10, 15, 30, 60]
 TTL_CHOICES = [2, 3, 4, 5, 6, 7, 10, 15, 20]
@@ -512,7 +512,7 @@ async def _joined(ctx: Ctx, client, cb) -> None:
         return
     if pend["type"] == "series_show" and getattr(ctx, "series_catalog", None) is not None:
         import series_handlers
-        await series_handlers.open_show_by_id(ctx, edit_of(msg), uid, pend["sid"])
+        await series_handlers.open_show_by_id(ctx, edit_of(msg), uid, pend["sid"], **pend.get("web_selection", {}))
         return
     if pend["type"] == "series_movie" and getattr(ctx, "series_catalog", None) is not None:
         movie=await ctx.series_catalog.movies.find_one({"_id":pend["uid"]})
@@ -561,7 +561,7 @@ async def _resume_after_join(ctx: Ctx, client, uid: int, chat: int) -> None:
             await series_handlers.search(ctx, client, show, uid, pend["text"], False)
         elif pend["type"] == "series_show" and getattr(ctx, "series_catalog", None) is not None:
             import series_handlers
-            await series_handlers.open_show_by_id(ctx, show, uid, pend["sid"])
+            await series_handlers.open_show_by_id(ctx, show, uid, pend["sid"], **pend.get("web_selection", {}))
         elif pend["type"] == "series_file" and getattr(ctx, "series_catalog", None) is not None:
             import series_handlers
             rec = await ctx.series_catalog.get_file(pend["uid"])
@@ -1196,6 +1196,17 @@ async def cmd_start(ctx: Ctx, client, m) -> None:
     shared = decode_search(arg)
     if shared:                                           # sent here by the other bot with a search
         await handle_query(ctx, client, reply_to(m), uid, shared)
+        return
+    if arg.startswith("ws_") and getattr(ctx, "series_catalog", None) is not None:
+        import series_handlers
+        parsed = series_handlers.parse_web_selection(arg)
+        if parsed is None:
+            await m.reply_text("This series link is invalid. Open the show again on Exivum Web.")
+            return
+        sid, selection = parsed
+        if await require_join(ctx, client, uid, reply_to(m), {"type": "series_show", "sid": sid, "web_selection": selection}):
+            return
+        await series_handlers.open_show_by_id(ctx, reply_to(m), uid, sid, **selection)
         return
     if arg.startswith("show_") and getattr(ctx, "series_catalog", None) is not None:
         import series_handlers
@@ -3360,6 +3371,9 @@ async def on_admin_cmd(ctx: Ctx, client, m) -> None:
             await say("\n".join(lines))
     elif cmd == "allowshort":
         await say("Short titles no longer require an allow-list." if ctx.is_admin(uid) else "Admins only.")
+    elif cmd == "repair":
+        from catalogue_repair import command
+        await command(ctx, uid, args, say, _spawn)
     elif cmd == "identities":
         if not ctx.is_admin(uid):
             await say("Admins only.")

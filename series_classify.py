@@ -46,6 +46,8 @@ CATEGORY_BLURBS = {
 
 # Reason codes -> human text
 REASONS = {
+    "episode_title_only": "Episode number readable, series identity missing; use /adopt",
+    "year_collision": "Release year is not an episode number; review the file",
     "unsupported_episode_format": "Looks like a series episode, but the numbering format is not supported",
     "manual_adoption_candidate": "Known legacy numbering (e.g. 412 = S04E12): place it with /adopt ... legacy",
     "ambiguous_dual_number": "Multiple episode numbers (e.g. 330 [132]): configure a numbering rule in /parserrules",
@@ -134,6 +136,12 @@ def classify_text(name: str, caption: str = "", parsed=None, known_show: bool = 
     base = (name or "").strip()
     if not base or is_generic_media_name(base):           # a generic filename falls back to the caption
         base = (caption or "").strip() or base
+    if hint == "episode_title_only":
+        return Classification(UNRECOGNISED, hint, getattr(parsed, "ep_title", ""), None)
+    if hint == "year_collision":
+        return Classification(AMBIGUOUS, hint, getattr(parsed, "show", ""), getattr(parsed, "year", None))
+    if hint == "insufficient_title_information":
+        return Classification(UNREADABLE, hint)
     if hint == "manual_adoption_candidate":
         return Classification(UNRECOGNISED, "manual_adoption_candidate", getattr(parsed, "show", ""), None)
     if hint == "ambiguous_dual_number":
