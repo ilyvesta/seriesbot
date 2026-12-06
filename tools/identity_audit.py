@@ -80,7 +80,14 @@ class TMDB:
         k=(id,s)
         if k not in self.cache:
             if len(self.cache)>=128: self.cache.pop(next(iter(self.cache)))
-            r=self.get(f'tv/{id}/season/{s}',{'language':'en-US'})
+            try:
+                r=self.get(f'tv/{id}/season/{s}',{'language':'en-US'})
+            except urllib.error.HTTPError as exc:
+                # A missing season in a competing production is absence of
+                # episode evidence, not a network failure. Do not count it as
+                # a positive match; propagate all other HTTP errors.
+                if exc.code!=404: raise
+                r={'episodes':[]}
             self.cache[k]={e['episode_number']:(normalize(e.get('name')),str(e.get('air_date') or '')[:4]) for e in r.get('episodes',[])}
         return self.cache[k]
 
