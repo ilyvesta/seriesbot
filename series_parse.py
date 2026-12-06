@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from normalize import normalize as _fold
 from parser_rules import (custom_suffix_words, find_numbering_rule, get_active_parser_rules,
@@ -367,7 +367,7 @@ def bracketed_so_episode(name):
     return title,int(m[1]),m[3],m[4]
 
 
-def parse_series(raw: str, rules=None) -> SeriesParsed:
+def _parse_series_legacy(raw: str, rules=None) -> SeriesParsed:
     raw = (raw or "").strip()
     rule_cfg = normalize_parser_rules(rules) if rules is not None else get_active_parser_rules()
     rule_hits: list[str] = []
@@ -1031,6 +1031,37 @@ def parse_series(raw: str, rules=None) -> SeriesParsed:
                         special=special, special_label=special_label, resolution=res, source=source,
                         codec=codec, languages=langs, group=group, tags=tags, ext=ext,
                         part=tr_part, uploader=uploader, rule_hits=tuple(dict.fromkeys(rule_hits)))
+
+
+def parse_series(raw: str, rules=None) -> SeriesParsed:
+    """Use audited layouts before the legacy parser. Parent-dependent layouts
+    are marked and must be corroborated by the catalogue at ingestion/repair."""
+    from layouts175 import parse_layout, opaque
+    raw=(raw or '').strip()
+    if opaque(raw):
+        return SeriesParsed(raw=raw,kind='none',hint='insufficient_title_information')
+    if re.match(r'(?i)^Weekly[ ._-]+Reliv[ ._-]+',raw):
+        return SeriesParsed(raw=raw,kind='none',hint='extras_or_featurette')
+    if re.search(r'(?i)S\d{1,2}[ ._-]*E\d{1,4}[a-d](?=[ ._-])',raw) and len(re.findall(r'(?i)S\d{1,2}[ ._-]*E\d{1,4}',raw))>1 and sum(bool(re.search(p,raw,re.I)) for p in (r'Chicago[ ._-]+Fire',r'Chicago[ ._-]+PD',r'Law[ ._-]*&[ ._-]*Order'))>=2:
+        return SeriesParsed(raw=raw,kind='none',hint='ambiguous_crossover')
+    if re.match(r'(?i)^\s*\[MV\]',raw):
+        return SeriesParsed(raw=raw,kind='none',hint='music_video')
+    layout=parse_layout(raw)
+    if layout:
+        cfg=normalize_parser_rules(rules) if rules is not None else get_active_parser_rules()
+        if is_protected_title(layout.title,cfg) or not cfg.get('builtin_end',True) and layout.rule=='thai_finale':
+            return _parse_series_legacy(raw,rules)
+        res,source,codec,langs,tags=_meta(raw)
+        if layout.subtitle:
+            langs=tuple(x for x in langs if x!='English')
+            tags=tuple(dict.fromkeys((*tags,'ESub')))
+        ext=raw.rsplit('.',1)[-1].upper()
+        return SeriesParsed(raw=raw,kind='episode',show=canonical_title(_smart_case(layout.title)),year=layout.year,
+            season=layout.season,episodes=layout.episodes,absolute=not layout.season,
+            ep_title=layout.ep_title,part=layout.part,resolution=res,source=source,codec=codec,
+            languages=langs,tags=tags,ext=ext,explicit=True,
+            rule_hits=(layout.rule,)+(('finale_end',) if layout.rule=='thai_finale' else ())+(('parent_required',) if layout.require_parent else ()))
+    return _parse_series_legacy(raw,rules)
 
 
 # Technical words that are also ordinary title words (kept when they sit in a title).

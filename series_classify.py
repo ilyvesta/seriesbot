@@ -61,6 +61,8 @@ REASONS = {
     "extras_or_featurette": "Extra, featurette, bloopers, highlights or interview",
     "franchise_movie": "A movie of a series (Movie N): review list only, no episode",
     "legacy_unclassified": "Stored before classification existed: run /reclassify",
+    "music_video": "Music video; not a TV episode",
+    "ambiguous_crossover": "Multiple programme/episode markers; crossover needs review",
 }
 LOOKALIKE_REASON = "Look-alike (same size)"          # unchanged text: existing records use it
 
@@ -136,6 +138,8 @@ def classify_text(name: str, caption: str = "", parsed=None, known_show: bool = 
     base = (name or "").strip()
     if not base or is_generic_media_name(base):           # a generic filename falls back to the caption
         base = (caption or "").strip() or base
+    if hint in ("music_video","ambiguous_crossover","extras_or_featurette"):
+        return Classification(AMBIGUOUS, hint, title_guess(base)[0])
     if hint == "episode_title_only":
         return Classification(UNRECOGNISED, hint, getattr(parsed, "ep_title", ""), None)
     if hint == "year_collision":

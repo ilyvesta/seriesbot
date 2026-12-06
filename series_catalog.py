@@ -95,6 +95,8 @@ def duplicate_conflict(a, b) -> str | None:
     if bool(_field(a, "special", False)) != bool(_field(b, "special", False)): return "special vs regular episode"
     if str(_field(a, "special_label", "") or "").casefold() != str(_field(b, "special_label", "") or "").casefold(): return "different special label"
     if _field(a, "part", None) != _field(b, "part", None): return "different file part"
+    ea=str(_field(a,"ext","") or "").casefold(); eb=str(_field(b,"ext","") or "").casefold()
+    if ea and eb and ea!=eb: return "different container extension"
     res_a = str(_field(a, "resolution", "") or "").casefold(); res_b = str(_field(b, "resolution", "") or "").casefold()
     if res_a and res_b and res_a != res_b: return f"different resolution ({res_a} vs {res_b})"
     cod_a, cod_b = _norm_codec(_field(a, "codec", None)), _norm_codec(_field(b, "codec", None))
@@ -106,6 +108,8 @@ def duplicate_conflict(a, b) -> str | None:
     if lang_a != lang_b: return "different audio languages" + (" (one copy has a language tag, the other none)" if not (lang_a and lang_b) else "")
     tags_a = {str(x).casefold() for x in (_field(a, "tags", ()) or ()) if x}
     tags_b = {str(x).casefold() for x in (_field(b, "tags", ()) or ()) if x}
+    subs=lambda tags: {x for x in tags if x in {"esub","multi sub","subbed","vostfr"} or x.startswith("sub:")}
+    if subs(tags_a) and subs(tags_b) and subs(tags_a)!=subs(tags_b): return "different subtitle tags"
     has_dual = ("dual audio" in tags_a or "multi audio" in tags_a or "dual audio" in tags_b or "multi audio" in tags_b)
     if not has_dual and (("dubbed" in tags_a and "esub" in tags_b) or ("dubbed" in tags_b and "esub" in tags_a)):
         return "dubbed vs subtitled"
@@ -251,7 +255,7 @@ def _resolve_parsed(name: str, caption: str, promos=(), rules=None):
         parsed=_parse_series_text(caption,promos,rules=rules) if caption else parse_series("",rules=rules)
     else:
         parsed=parse_series(_strip_custom_promos(name or caption,promos), rules=rules)
-    if parsed.hint in ("non_video_file", "year_collision"):
+    if parsed.hint in ("non_video_file", "year_collision", "music_video", "ambiguous_crossover", "extras_or_featurette"):
         return parsed, generic_name
     if parsed.kind not in ("episode", "pack") and caption:
         from_caption = _parse_series_text(caption,promos,rules=rules)
@@ -268,17 +272,18 @@ def _resolve_parsed(name: str, caption: str, promos=(), rules=None):
     return parsed, generic_name
 
 
-def from_message(m, promos=(), aliases=None, rules=None) -> SeriesFile | None:
+def from_message(m, promos=(), aliases=None, rules=None, parsed_override=None) -> SeriesFile | None:
     promos=effective_promos(promos)
     media = getattr(m, "document", None) or getattr(m, "video", None) or getattr(m, "audio", None)
     if not media:
         return None
     name = (getattr(media, "file_name", None) or "").strip()
     caption = (getattr(m, "caption", None) or "").strip()
-    parsed, generic_name = _resolve_parsed(name, caption, promos, rules=rules)
+    parsed, generic_name = _resolve_parsed(name, caption, promos, rules=rules) if parsed_override is None else (parsed_override, is_generic_media_name(name))
+    if parsed_override is None and "parent_required" in parsed.rule_hits: return None
     if parsed.kind not in ("episode", "pack") or not parsed.show:
         return None
-    if caption and name and not generic_name:
+    if caption and name and not generic_name and not parsed_override:
         parsed = enrich_from_caption(parsed, name, caption)      # fill / repair from the caption
     ext = (parsed.ext or (name.rsplit(".", 1)[-1] if "." in name else "")).lower() or None
     uid = getattr(media, "file_unique_id", None)
@@ -303,6 +308,19 @@ def from_message(m, promos=(), aliases=None, rules=None) -> SeriesFile | None:
                       name[:500], parsed.resolution, parsed.source, parsed.codec, tuple(parsed.languages), parsed.group,
                       tuple(parsed.tags), ext, caption[:1000], time.time_ns(), parsed.special, parsed.special_label,
                       parsed.part, False, manual_flag)
+
+async def from_message_catalogue(cat, m, promos=(), rules=None):
+    """Context-aware entry point for all actual ingestion paths."""
+    from identity175 import contextual_read
+    media=getattr(m,'document',None) or getattr(m,'video',None) or getattr(m,'audio',None)
+    if not media: return None
+    name=getattr(media,'file_name',None) or ''; caption=getattr(m,'caption',None) or ''
+    p=await contextual_read(cat,name,caption,promos,rules,channel=getattr(getattr(m,"chat",None),"id",None),message_id=getattr(m,"id",None))
+    if p.kind not in ('episode','pack') or not p.show: return None
+    # Keep the original caption-enrichment path for unmodified legacy results.
+    original,_=_resolve_parsed(name,caption,promos,rules=rules)
+    return from_message(m,promos=promos,rules=rules,parsed_override=p if p!=original or 'parent_required' in p.rule_hits else None)
+
 
 def adopt_episode_number(name: str, legacy_season: int | None = None):
     """Season (or None) and episode number for a file whose name has no show title: '57. Eternal Leave',
@@ -538,7 +556,7 @@ class MongoSeriesCatalog:
                 if not od: continue
                 fields={}
                 if richness(r)>richness(od)+1:
-                    fields={f:getattr(r,f) for f in _RICH_FIELDS if getattr(r,f,None) not in (None,"",())}
+                    fields={f:getattr(r,f) for f in _RICH_FIELDS if getattr(r,f,None) not in (None,"",()) and (f in ("name","caption","group") or not od.get(f) and f not in ("languages","tags","ext"))}
                     for f in ("languages","tags"):
                         if f in fields: fields[f]=list(fields[f])
                 if caption_value(getattr(r,"caption",""))>caption_value(od.get("caption")):
@@ -739,7 +757,10 @@ class MongoSeriesCatalog:
 
     async def classify_skip(self, name, caption="", promos=()) -> Classification:
         """Classify one unindexed media post. Pure labelling: touches no catalogue record."""
-        cls=classify_name(name,caption,promos)
+        from identity175 import contextual_read
+        from series_classify import classify_text
+        p=await contextual_read(self,name,caption,promos)
+        cls=classify_text(name,caption,p) if p.kind not in ('episode','pack') else classify_name(name,caption,promos)
         if cls.category==SERIES:                       # indexer refused it (e.g. missing file id): never call it a series
             cls=Classification(UNRECOGNISED,"unsupported_episode_format",cls.title,cls.year)
         elif cls.category==FILM and cls.title:
@@ -1000,8 +1021,16 @@ class MongoSeriesCatalog:
             setting = await self._db.settings.find_one({"_id": "main"}, {"series_promos": 1}) or {}
             promos = setting.get("series_promos", ())
         result = []
+        from identity175 import VERIFIED, verified_target
+        verified_cache={}
         for r in records:
             target = direct[r.sid]
+            if not r.adopted and not r.manual_title and target==r.sid and r.sid in VERIFIED:
+                if r.sid not in verified_cache: verified_cache[r.sid]=await verified_target(self,r.show,r.year)
+                v=verified_cache[r.sid]
+                if v:
+                    r=replace(r,sid=v['target_sid'],show=v['target_title'],year=v['target_year'])
+                    result.append(r); continue
             show = shows.get(target)
             manual = bool((show or {}).get("manual_title"))
             if show and (manual or (target != r.sid and not r.adopted and alias_title_is_safe(show.get("title"), promos))):

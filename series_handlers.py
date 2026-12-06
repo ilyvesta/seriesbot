@@ -1895,7 +1895,8 @@ async def recheck_skipped_posts(ctx, client, progress_message):
             rules_cfg=settings.get("parser_rules")
             for m in messages:
                 if not m: continue
-                rec=from_message(m,promos=settings.get("series_promos",[]),rules=rules_cfg)
+                from series_catalog import from_message_catalogue
+                rec=await from_message_catalogue(cat,m,promos=settings.get("series_promos",[]),rules=rules_cfg)
                 if rec:
                     recognized+=1
                     added,known,dupes=await cat.add([rec]); imported+=added
@@ -2149,7 +2150,8 @@ async def auto_index(ctx,m):
     catalog=getattr(ctx,"series_catalog",None)
     if not catalog or m.chat.id not in ctx.cfg.file_channels: return 0,0,0,"ignored"
     settings=await ctx.settings()
-    r=from_message(m,promos=settings.get("series_promos",[]),rules=settings.get("parser_rules"))
+    from series_catalog import from_message_catalogue
+    r=await from_message_catalogue(catalog,m,promos=settings.get("series_promos",[]),rules=settings.get("parser_rules"))
     if not r:
         await catalog.add_skip(m,promos=settings.get("series_promos",[]))
         return 0,0,0,"unrecognized"
@@ -2211,7 +2213,8 @@ async def skipped_screen(ctx, kind="menu", page=0, uid=None):
                 f"<b>Unrecognised series ({c['unrecognised_series']:,})</b> - episode-like names in unsupported formats\n"
                 f"<b>Other / ambiguous ({c['ambiguous']:,})</b> - documentaries, specials, sports, uncertain\n"
                 f"<b>Unreadable ({c['unreadable']:,})</b> - not enough information\n"
-                f"<b>Look-alikes ({c['lookalike']:,})</b> - suspected duplicate copies\n")
+                f"<b>Look-alikes ({c['lookalike']:,})</b> - suspected duplicate copies; excluded from parsing failure totals\n"
+                f"Other skipped records: {c['total']-c['lookalike']:,} (includes non-series content; not all parser failures)\n")
         if c.get("unlabelled"):
             text += f"\n{c['unlabelled']:,} older records are not labelled yet: run /reclassify."
         text += "\n\nSearch: <code>/skipsearch words</code> · Details: <code>/skipinfo CHANNEL:MESSAGE</code> · Re-sort: <code>/reclassify dry</code> · Download all: <code>/skippedexport</code>"
@@ -3355,7 +3358,8 @@ async def reparse_skipped_only(ctx, client, progress_message):
             recs=[]
             for m in msgs:
                 if not m: continue
-                rec=from_message(m,promos=promos)
+                from series_catalog import from_message_catalogue
+                rec=await from_message_catalogue(cat,m,promos=promos)
                 if rec: recs.append(rec)
             recognized+=len(recs)
             if recs:

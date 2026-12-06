@@ -2303,7 +2303,7 @@ async def _process_index_batch(ctx: Ctx, client, batch, *, announce: bool):
     """Existing ingestion path, shared by live and historical recovery."""
     import series_handlers
     from types import SimpleNamespace
-    from series_catalog import from_message
+    from series_catalog import from_message_catalogue
     cat = ctx.series_catalog
     settings = await ctx.settings()
     records, skips = [], []
@@ -2316,7 +2316,7 @@ async def _process_index_batch(ctx: Ctx, client, batch, *, announce: bool):
             document=media if payload.get("media_kind")=="document" else None,
             video=media if payload.get("media_kind")=="video" else None,
             audio=media if payload.get("media_kind")=="audio" else None)
-        rec = from_message(msg,promos=settings.get("series_promos",[]),rules=settings.get("parser_rules"))
+        rec = await from_message_catalogue(cat, msg,promos=settings.get("series_promos",[]),rules=settings.get("parser_rules"))
         (skips if rec is None else records).append(payload if rec is None else rec)
     if skips:
         await cat.add_skip_payloads(skips,promos=settings.get("series_promos",[]))
@@ -2445,7 +2445,7 @@ async def catchup_channel(ctx: Ctx, client, ch: int, lo: int, hi: int | None = N
     Known files are ignored (indexing is idempotent), so this is safe to repeat. With hi=None it scans
     forward until two consecutive empty blocks; otherwise it stops once it has passed `hi`."""
     import series_handlers
-    from series_catalog import from_message
+    from series_catalog import from_message_catalogue
     cat = ctx.series_catalog
     settings = await ctx.settings()
     pos, empty, scanned, recovered, seen_max = max(1, lo), 0, 0, 0, 0
@@ -2465,7 +2465,7 @@ async def catchup_channel(ctx: Ctx, client, ch: int, lo: int, hi: int | None = N
                 payload = _payload_of(m)
                 if payload is None:
                     continue
-                rec = from_message(m, promos=settings.get("series_promos", []), rules=settings.get("parser_rules"))
+                rec = await from_message_catalogue(cat, m, promos=settings.get("series_promos", []), rules=settings.get("parser_rules"))
                 (skips if rec is None else recs).append(payload if rec is None else rec)
             if recs:
                 added, _known, _dupes, fresh = await cat.add(recs, include_added=True)
@@ -2697,11 +2697,11 @@ async def run_index(ctx: Ctx, client, status, targets: list[tuple[int, int, int 
                         import series_handlers
                         batch = IndexSummary()
                         records = []
-                        from series_catalog import from_message
+                        from series_catalog import from_message_catalogue
                         settings = await ctx.settings()
                         for item in live:
                             batch.seen += 1
-                            rec = from_message(item, promos=settings.get("series_promos", []), rules=settings.get("parser_rules"))
+                            rec = await from_message_catalogue(ctx.series_catalog, item, promos=settings.get("series_promos", []), rules=settings.get("parser_rules"))
                             if rec is None:
                                 batch.series += 1
                                 await ctx.series_catalog.add_skip(item,promos=settings.get("series_promos", []))
