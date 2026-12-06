@@ -102,58 +102,125 @@ def verified_candidate(row, evidence, candidates, tmdb):
     return matches[0] if len(matches)==1 and len(set(all_matches))==1 else None
 
 
+def atomic_json(path, obj):
+    tmp=path.with_suffix('.tmp')
+    tmp.write_text(json.dumps(obj,ensure_ascii=False,indent=2),encoding='utf-8')
+    tmp.replace(path)
+
+
+def examine(title, rows, dbs, tmdb):
+    result={'title':title,'identities':rows,'status':'review_only'}
+    candidates=tmdb.search(rows[0]['title'])
+    result['tmdb_candidates']=[{k:c.get(k) for k in ('id','name','original_name','first_air_date','origin_country','original_language')} for c in candidates or []]
+    found=collections.defaultdict(list)
+    if candidates:
+        for row in rows:
+            if row.get('manual_title') or row['_id']!=sid(row['title'],row.get('year')): continue
+            # Recheck that the frozen identity still exists and remains unlocked.
+            live=[d for db in dbs if (d:=db.series_shows.find_one({'_id':row['_id']},{'title':1,'year':1,'manual_title':1}))]
+            if len(live)!=1 or live[0].get('title')!=row['title'] or live[0].get('year')!=row.get('year') or live[0].get('manual_title'): continue
+            ev=set()
+            for db in dbs:
+                for d in db.series_files.find({'sid':row['_id']},{'name':1,'season':1,'episodes':1}).limit(80):
+                    if x:=episode_evidence(d,row['title'],row.get('year')): ev.add(x)
+            proof=verified_candidate(row,sorted(ev)[:12],candidates,tmdb)
+            if proof: found[proof[0]['id']].append((row,proof[0],proof[1]))
+    proposed=[]
+    for ident,items in found.items():
+        if len(items)<2: continue
+        target,c,proof=max(items,key=lambda x:(str(x[0].get('year') or '')==str(x[1].get('first_air_date') or '')[:4],x[0].get('count') or 0,x[0]['_id']))
+        for row,_,ev in items:
+            if row['_id']==target['_id']: continue
+            proposed.append({'source_title':row['title'],'source_year':row.get('year'),'target_title':target['title'],'target_year':target.get('year'),'tmdb_id':ident,'verified':True,'evidence':f'Both identities matched >=2 distinct TMDB episode titles. Source {[(x[0],x[1]) for x in ev[:4]]}; target {[(x[0],x[1]) for x in proof[:4]]}.'})
+    if proposed: result['status']='strong_evidence_candidate'
+    return result,proposed
+
+
+def export(output,state):
+    groups=state['groups']; results=state['results']
+    proposals=[m for r in results.values() if r['status']=='done' for m in r['mappings']]
+    by_source=collections.defaultdict(list)
+    for m in proposals: by_source[sid(m['source_title'],m['source_year'])].append(m)
+    # Reject every competing source, chain or cycle, rather than picking a winner.
+    unique={k:v[0] for k,v in by_source.items() if len({json.dumps(x,sort_keys=True) for x in v})==1}
+    approved=[m for k,m in unique.items() if sid(m['target_title'],m['target_year']) not in by_source]
+    approved.sort(key=lambda m:(m['source_title'],m['source_year'] or 0))
+    if len(approved)>MAX_MAP: raise ValueError('Manifest mapping limit exceeded')
+    manifest={'schema':1,'mappings':approved}
+    temp=output/'manifest-check.json'
+    atomic_json(temp,manifest)
+    try: read_manifest(temp)
+    except Exception:
+        temp.unlink(missing_ok=True)
+        raise
+    temp.replace(output/'verified-identities.json')
+    done=sum(r['status']=='done' for r in results.values())
+    retries=sum(r['status']=='retry' for r in results.values())
+    atomic_json(output/'year-candidates.json',{'groups_total':len(groups),'processed':done,'retry_pending':retries,'remaining':len(groups)-done,'tmdb_calls':state['calls'],'complete':done==len(groups),'excluded_conflicting_mappings':len(proposals)-len(approved),'groups':[results[k]['report'] for k,_ in groups if k in results]})
+    print(f"Completed {done}/{len(groups)}; retry pending {retries}; strong mappings {len(approved)}; requests {state['calls']}. No database writes.",flush=True)
+
+
 def main():
-    ap=argparse.ArgumentParser(); ap.add_argument('--offset',type=int,default=0); ap.add_argument('--limit',type=int,default=50); ap.add_argument('--max-requests',type=int,default=200); ap.add_argument('--out',default='identity-audit'); args=ap.parse_args()
-    if not 0<=args.offset<=100000 or not 1<=args.limit<=200 or not 1<=args.max_requests<=1000: ap.error('invalid audit bounds')
+    ap=argparse.ArgumentParser()
+    ap.add_argument('--max-requests',type=int,default=12000)
+    ap.add_argument('--max-minutes',type=int,default=240)
+    ap.add_argument('--out',default='identity-audit')
+    args=ap.parse_args()
+    if not 1<=args.max_requests<=30000 or not 1<=args.max_minutes<=300: ap.error('Invalid bounds')
     from pymongo import MongoClient
     uris=[os.environ.get('SERIES_MONGO_URI'),os.environ.get('SERIES_MONGO_URI_2')]
-    if not all(uris): ap.error('Both read-only Series Mongo URI secrets required')
+    token=os.environ.get('TMDB_READ_TOKEN')
+    if not all(uris) or not token: ap.error('Both read-only Mongo URIs and TMDB token required')
     names=[os.environ.get('SERIES_DB') or 'seriesbot',os.environ.get('SERIES_DB_2') or os.environ.get('SERIES_DB') or 'seriesbot']
     clients=[MongoClient(u,serverSelectionTimeoutMS=10000,connectTimeoutMS=10000,socketTimeoutMS=20000) for u in uris]
     dbs=[c[n] for c,n in zip(clients,names)]
+    output=Path(args.out); output.mkdir(parents=True,exist_ok=True)
+    checkpoint=output/'checkpoint.json'
+    deadline=time.monotonic()+args.max_minutes*60
     try:
-        shows=[]
-        for i,db in enumerate(dbs):
-            for d in db.series_shows.find({}, {'title':1,'year':1,'count':1,'manual_title':1}).batch_size(500):
-                if len(shows)>=100000: raise RuntimeError('Show scan bound exceeded; no manifest written')
-                if isinstance(d.get('title'),str) and isinstance(d.get('_id'),str): shows.append({**d,'cluster':i})
-        groups=exact_groups(shows); output=Path(args.out); output.mkdir(parents=True,exist_ok=True)
-        (output/'promo-candidates.json').write_text(json.dumps(promo_candidates(shows),ensure_ascii=False,indent=2))
-        token=os.environ.get('TMDB_READ_TOKEN'); tmdb=TMDB(token,args.max_requests) if token else None
-        report=[]; proposed=[]; processed=0
-        for title,rows in groups[args.offset:args.offset+args.limit]:
-            result={'title':title,'identities':rows,'status':'review_only'}
-            if tmdb:
-                try:
-                    candidates=tmdb.search(rows[0]['title']); result['tmdb_candidates']=[{k:c.get(k) for k in ('id','name','original_name','first_air_date','origin_country','original_language')} for c in candidates or []]
-                    found=collections.defaultdict(list)
-                    if candidates:
-                        for row in rows:
-                            if row.get('manual_title') or row['_id']!=sid(row['title'],row.get('year')): continue
-                            ev=set()
-                            for db in dbs:
-                                for d in db.series_files.find({'sid':row['_id']},{'name':1,'season':1,'episodes':1}).limit(80):
-                                    if x:=episode_evidence(d,row['title'],row.get('year')): ev.add(x)
-                            proof=verified_candidate(row,sorted(ev)[:12],candidates,tmdb)
-                            if proof: found[proof[0]['id']].append((row,proof[0],proof[1]))
-                    for ident,items in found.items():
-                        if len(items)<2: continue
-                        target,c,proof=max(items,key=lambda x:(str(x[0].get('year') or '')==str(x[1].get('first_air_date') or '')[:4],x[0].get('count') or 0,x[0]['_id']))
-                        for row,_,ev in items:
-                            if row['_id']==target['_id']: continue
-                            proposed.append({'source_title':row['title'],'source_year':row.get('year'),'target_title':target['title'],'target_year':target.get('year'),'tmdb_id':ident,'verified':True,'evidence':f'Both identities matched >=2 distinct TMDB episode titles. Source {[(x[0],x[1]) for x in ev[:4]]}; target {[(x[0],x[1]) for x in proof[:4]]}.'})
-                    result['status']='strong_evidence_candidate' if any(normalize(x['source_title'])==title for x in proposed) else 'review_only'
-                except (RuntimeError,urllib.error.URLError,ValueError,KeyError):
-                    result['status']='metadata_unavailable_or_budget_reached'; report.append(result); processed+=1
-                    if tmdb.calls>=tmdb.budget: break
-                    continue
-            report.append(result); processed+=1
-        (output/'year-candidates.json').write_text(json.dumps({'groups_total':len(groups),'offset':args.offset,'processed':processed,'next_offset':args.offset+processed,'tmdb_calls':tmdb.calls if tmdb else 0,'groups':report},ensure_ascii=False,indent=2))
-        # A candidate manifest is deliberately NOT installed in the bot repo.
-        # Operator reviews report and copies approved file after validating.
-        path=output/'verified-identities.json'; path.write_text(json.dumps({'schema':1,'mappings':proposed[:MAX_MAP]},ensure_ascii=False,indent=2)); read_manifest(path)
-        print(f'Catalogue rows {len(shows)}; year candidate groups {len(groups)}; processed {processed}; strong mappings {len(proposed)}. No database writes.')
+        if checkpoint.exists():
+            state=json.loads(checkpoint.read_text(encoding='utf-8'))
+            if state.get('schema')!=1: raise ValueError('Unsupported checkpoint')
+            print('Resuming frozen candidate snapshot',flush=True)
+        else:
+            shows=[]
+            for i,db in enumerate(dbs):
+                for d in db.series_shows.find({}, {'title':1,'year':1,'count':1,'manual_title':1}).batch_size(500):
+                    if len(shows)>=100000: raise RuntimeError('Show scan bound exceeded')
+                    if isinstance(d.get('title'),str) and isinstance(d.get('_id'),str): shows.append({**d,'cluster':i})
+            state={'schema':1,'groups':exact_groups(shows),'results':{},'calls':0}
+            atomic_json(output/'promo-candidates.json',promo_candidates(shows))
+            atomic_json(checkpoint,state)
+        tmdb=TMDB(token,args.max_requests)
+        prior=state['calls']
+        for title,rows in state['groups']:
+            if state['results'].get(title,{}).get('status')=='done': continue
+            if time.monotonic()>=deadline or tmdb.calls>=tmdb.budget: break
+            try:
+                result,proposed=examine(title,rows,dbs,tmdb)
+            except urllib.error.HTTPError as exc:
+                if exc.code in (401,403):
+                    raise RuntimeError('TMDB authorization failed') from None
+                state['results'][title]={'status':'retry','mappings':[],'report':{'title':title,'status':'retry','http_status':exc.code}}
+                state['calls']=prior+tmdb.calls
+                atomic_json(checkpoint,state)
+                if exc.code==429:
+                    print('TMDB rate limit reached; resume from checkpoint later',flush=True)
+                    break
+                continue
+            except (RuntimeError,urllib.error.URLError,TimeoutError,ValueError,KeyError) as exc:
+                state['results'][title]={'status':'retry','mappings':[],'report':{'title':title,'status':'retry','error_type':type(exc).__name__}}
+                state['calls']=prior+tmdb.calls
+                atomic_json(checkpoint,state)
+                if tmdb.calls>=tmdb.budget: break
+                continue
+            state['results'][title]={'status':'done','mappings':proposed,'report':result}
+            state['calls']=prior+tmdb.calls
+            atomic_json(checkpoint,state)
+            if sum(r['status']=='done' for r in state['results'].values())%50==0: export(output,state)
+        export(output,state)
     finally:
         for c in clients: c.close()
+
 
 if __name__=='__main__': main()

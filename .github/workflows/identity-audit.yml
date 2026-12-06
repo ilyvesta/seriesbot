@@ -2,41 +2,46 @@ name: Exivum identity audit (read only)
 on:
   workflow_dispatch:
     inputs:
-      offset:
-        description: 'Candidate group offset from previous report'
-        default: '0'
-        required: true
-      limit:
-        description: 'Maximum candidate groups (1–200)'
-        default: '50'
-        required: true
+      resume_run_id:
+        description: 'Previous run ID to resume; blank starts a new full snapshot'
+        required: false
+        default: ''
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: exivum-identity-audit
   cancel-in-progress: false
 jobs:
   audit:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 330
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: pip install 'pymongo>=4.13,<5'
-      - name: Read-only federated identity audit
+      - name: Restore previous audit checkpoint
+        if: inputs.resume_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: exivum-identity-audit
+          path: identity-audit/
+          run-id: ${{ inputs.resume_run_id }}
+          github-token: ${{ github.token }}
+      - name: Read-only full federated identity audit
         env:
           SERIES_MONGO_URI: ${{ secrets.SERIES_MONGO_URI }}
           SERIES_MONGO_URI_2: ${{ secrets.SERIES_MONGO_URI_2 }}
           SERIES_DB: ${{ secrets.SERIES_DB }}
           SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
           TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
-          AUDIT_OFFSET: ${{ inputs.offset }}
-          AUDIT_LIMIT: ${{ inputs.limit }}
-        run: python tools/identity_audit.py --offset "$AUDIT_OFFSET" --limit "$AUDIT_LIMIT" --max-requests 200
+        run: python tools/identity_audit.py --max-requests 12000 --max-minutes 240
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: exivum-identity-audit
           path: identity-audit/
-          retention-days: 7
+          retention-days: 14
+          if-no-files-found: error
