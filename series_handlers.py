@@ -1606,7 +1606,7 @@ async def reparse_catalog(ctx, client, progress_message, dry=False, recheck=Fals
                 episode_changes += 1
             if any(getattr(old,k)!=getattr(new,k) for k in _REPARSE_FIELDS):
                 changed+=1; pending.append(new)
-        if pending and not dry: await cat.bulk_update_files(pending)
+        if pending and not dry: await cat.bulk_update_files(pending,preserve_identity=True)
         if not dry: await cat.set_reparse_checkpoint(last_id)
         await say(f"{'Dry run' if dry else 'Reparsing'}… checked {scanned:,} · {'safe metadata updates' if dry else 'updated'} {changed:,} · identity conflicts held for review {identity_review:,} · manual overrides protected {manual_protected:,} · unreadable {unread:,}")
         if ctx.maintenance_stop.is_set():
@@ -1891,11 +1891,11 @@ async def recheck_skipped_posts(ctx, client, progress_message):
             except Exception:
                 log.info("Could not re-check skipped series posts in channel %s",channel,exc_info=True); continue
             if not isinstance(messages,list): messages=[messages]
-            settings=await ctx.settings(); aliases=await cat.alias_map()
+            settings=await ctx.settings()
             rules_cfg=settings.get("parser_rules")
             for m in messages:
                 if not m: continue
-                rec=from_message(m,promos=settings.get("series_promos",[]),aliases=aliases,rules=rules_cfg)
+                rec=from_message(m,promos=settings.get("series_promos",[]),rules=rules_cfg)
                 if rec:
                     recognized+=1
                     added,known,dupes=await cat.add([rec]); imported+=added
@@ -2149,7 +2149,7 @@ async def auto_index(ctx,m):
     catalog=getattr(ctx,"series_catalog",None)
     if not catalog or m.chat.id not in ctx.cfg.file_channels: return 0,0,0,"ignored"
     settings=await ctx.settings()
-    r=from_message(m,promos=settings.get("series_promos",[]),aliases=await catalog.alias_map())
+    r=from_message(m,promos=settings.get("series_promos",[]),rules=settings.get("parser_rules"))
     if not r:
         await catalog.add_skip(m,promos=settings.get("series_promos",[]))
         return 0,0,0,"unrecognized"
@@ -3223,7 +3223,14 @@ def run_title(names):
     Every file must reduce to the SAME words once numbers, brackets, handles, quality words and generic words such as
     "Episode" are removed. "1-MI ADORABLE MALDICION", "2-MI ADORABLE MALDICION" ... qualify; "01. To You", "02. The Man" do not.
     """
-    from series_parse import _strip_promo_tokens, _RES_RE
+    from series_parse import _strip_promo_tokens, _RES_RE, bracketed_so_episode
+    brackets=[bracketed_so_episode(n) for n in names]
+    if any(brackets):
+        if not all(brackets): return ""
+        keys={core_key(normalize(b[0])) for b in brackets}
+        eps=[b[1] for b in brackets]
+        if len(keys)==1 and len(eps)>=5 and all(b==a+1 for a,b in zip(eps,eps[1:])): return brackets[0][0]
+        return ""
     keys = []; shown = None
     for n in names:
         s = re.sub(r"\.[A-Za-z0-9]{2,4}$", "", str(n or ""))
@@ -3248,7 +3255,8 @@ async def skip_runs(ctx, min_len=5, max_gap=4):
     for ch in sorted(await cat.skips.distinct("channel")):
         last = 0; cur = None
         while True:
-            docs = await cat.skips.find({"channel": ch, "message_id": {"$gt": last}, "code": {"$in": list(_RUN_CODES)}}).sort("message_id", 1).limit(500).to_list(length=500)
+            docs = await cat.skips.find({"channel": ch, "message_id": {"$gt": last}, "$or": [{"code": {"$in": list(_RUN_CODES)}},
+                {"code":"insufficient_title_information","name":{"$regex":r"^\[SO\]\s*\[\d+\s*[-–]","$options":"i"}}]}).sort("message_id", 1).limit(500).to_list(length=500)
             if not docs: break
             for d in docs:
                 shape = _name_shape(d.get("name")); mid = int(d["message_id"])
@@ -3337,7 +3345,6 @@ async def reparse_skipped_only(ctx, client, progress_message):
     recognized=imported=0
     by_channel={}
     for ch,mid in candidates: by_channel.setdefault(ch,[]).append(mid)
-    aliases=await cat.alias_map()
     for ch,ids in by_channel.items():
         for i in range(0,len(ids),100):
             if ctx.maintenance_stop.is_set(): break
@@ -3348,7 +3355,7 @@ async def reparse_skipped_only(ctx, client, progress_message):
             recs=[]
             for m in msgs:
                 if not m: continue
-                rec=from_message(m,promos=promos,aliases=aliases)
+                rec=from_message(m,promos=promos)
                 if rec: recs.append(rec)
             recognized+=len(recs)
             if recs:

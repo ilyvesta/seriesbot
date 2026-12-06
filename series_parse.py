@@ -338,6 +338,35 @@ _DUAL_NUMBER_RE = re.compile(
 )
 
 
+def animerg_episode(name):
+    """Uploader-specific underscore layout: show, padded episode, episode title.
+    Exclude movies/specials/parts, years, and ambiguous numeric show names.
+    """
+    stem=re.sub(r"(?i)\.(?:mkv|mp4|avi|webm|ass|srt)$", "", str(name or ""))
+    m=re.match(r"(?i)^AnimeRG_(?P<title>[^_]+(?:_[^_]+)*?)_(?P<ep>0\d{1,3}|[1-9]\d{2,3})(?:_(?P<tail>.*))?$",stem)
+    if not m: return None
+    title=m['title'].replace('_',' ').strip(); ep=int(m['ep']); tail=m['tail'] or ''
+    if not 0<ep<1900 or not re.search(r'[A-Za-z]{2,}',title): return None
+    if re.search(r'(?i)\b(?:movie|ova|oad|ona|special|part|season|film|s\d+|e\d+)\b|\d',title): return None
+    if re.search(r'(?i)(?:^|_)(?:movie|ova|oad|ona|special|part\d*|complete|batch)(?:_|$)',tail): return None
+    # A named episode may contain numbers. A second standalone number before
+    # the title is ambiguous; do not reinterpret it as an episode title.
+    if re.match(r'^\d+(?:_|$)',tail): return None
+    return title,ep,tail
+
+
+def bracketed_so_episode(name):
+    """Candidate for a specific uploader bracket convention, not global
+    bracket stripping. Require separate technical brackets and readable title.
+    """
+    m=re.fullmatch(r"(?i)\[SO\]\s*\[0*(\d{1,4})\s*[-–]\s*([^\[\]]+)\]\s*((?:\[[^\[\]]+\]\s*)+)\.(mkv|mp4|avi)",str(name or '').strip())
+    if not m or not 0<int(m[1])<1900 or not _RES_RE.search(m[3]): return None
+    title=m[2].strip()
+    if not re.search(r'[^\W\d_]{3,}',title) or len(title)>110: return None
+    if re.search(r'(?i)\b(?:movie|ova|oad|ona|special|part|season|episode)\b',title): return None
+    return title,int(m[1]),m[3],m[4]
+
+
 def parse_series(raw: str, rules=None) -> SeriesParsed:
     raw = (raw or "").strip()
     rule_cfg = normalize_parser_rules(rules) if rules is not None else get_active_parser_rules()
@@ -348,6 +377,23 @@ def parse_series(raw: str, rules=None) -> SeriesParsed:
     raw_ext = name.rsplit(".", 1)[-1].casefold() if "." in name else ""
     if raw_ext in NON_INDEXABLE_EXTS and raw_ext not in SUB_EXTS | {"idx"}:
         return SeriesParsed(raw=raw, kind="none", ext=raw_ext.upper(), hint="non_video_file")
+    ar=animerg_episode(name)
+    ar_title=''
+    if ar:
+        title,episode,tail=ar
+        pieces=tail.split('_') if tail else []
+        cut=next((i for i,w in enumerate(pieces) if _RES_RE.fullmatch(w) or _is_tech_token(w) or w.casefold() in _KNOWN_GROUPS),len(pieces))
+        ar_title=' '.join(pieces[:cut]).strip()
+        name=f'{title} E{episode} '+ ' '.join(pieces[cut:])
+        if raw_ext in _KNOWN_EXTS: name+='.'+raw_ext
+        rule_hits.append('animerg_numbered_episode')
+    # SO brackets can contain individual episode titles too. Only the
+    # observed repeated-title convention is parsed directly; other candidates
+    # require corroboration through skipped-run recovery.
+    so=bracketed_so_episode(name)
+    if so and _fold(so[0])==_fold('Tales Of Wedding'):
+        name=f'{so[0]} E{so[1]} {so[2]}.{so[3]}'
+        rule_hits.append('so_bracketed_episode')
     # Opaque recorder/export names must not become fictional series.
     if re.fullmatch(r"(?i)(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?:[._ -][a-z0-9]+)*\.(?:mkv|mp4|avi|webm)", name) or re.fullmatch(r"\d{10}[_-]\d+(?:\.[a-zA-Z0-9]+)?", name):
         return SeriesParsed(raw=raw, kind="none", hint="insufficient_title_information")
@@ -405,7 +451,7 @@ def parse_series(raw: str, rules=None) -> SeriesParsed:
     # --- filename normalisation: uploader identity, obfuscation and number-first release groups.
     # This runs BEFORE promo stripping and episode extraction, because the generic @handle
     # remover would otherwise eat the title ("@Givenaway.Coroner.[S01E03]").
-    uploader = None; group_hint = None; keep_year = False
+    uploader = "AnimeRG" if ar else ("SO" if "so_bracketed_episode" in rule_hits else None); group_hint = "AnimeRG" if ar else None; keep_year = False
     name, _up = strip_uploader_prefix(name)
     if _up:
         uploader = _up.name
@@ -491,6 +537,14 @@ def parse_series(raw: str, rules=None) -> SeriesParsed:
     )
     if handle_episode and handle_episode.group("title").strip():
         name = f"{handle_episode.group('title').strip()} - {int(handle_episode.group('episode'))}"
+    # Verified episode-first releases in the live catalogue. Require the
+    # uploader and region tag together, not a generic leading E marker.
+    if re.match(r"(?i)^\[(?:KR|TH|CN|JP|TW)\]\s*E(?:P)?[ ._-]*\d{1,4}(?=[ ._-])",name) and re.search(r"(?i)@Fanszz(?:EX)?(?![A-Za-z0-9_])",name):
+        uploader = uploader or "Fanszz"
+        rule_hits.append("fanszz_episode_first")
+    if re.search(r"(?i)@Anime_Gallery(?![A-Za-z0-9_])",name) and re.search(r"(?i)\b(?:Movie|OVA|OAD|ONA)\s*[-– ]*\d{1,3}\b",name):
+        uploader = uploader or "Anime_Gallery"
+        rule_hits.append("anime_gallery_special")
     if re.search(r"(?i)@(THLakorn|Fanszz(?:EX)?)(?![A-Za-z0-9_])", name):
         name = re.sub(r"(?i)[._\s~]+(?:CV|MS|MY)[._\s~]*(?=(?:@(THLakorn|Fanszz(?:EX)?)(?![A-Za-z0-9_])|$))", " ", name)
     name = _PROMO_WORDS.sub(" ", name)
@@ -965,6 +1019,7 @@ def parse_series(raw: str, rules=None) -> SeriesParsed:
                                        or _S_S_TYPO.search(text) or _X_EP.search(text) or _YEAR_X_EP.search(text))
     show_final = canonical_title(_smart_case(title))
     ep_title_final = f"{date_label} {part_label}".strip() if (date_label and part_label) else (date_label or part_label)
+    if ar_title and not ep_title_final: ep_title_final=ar_title
     if (date_label and WWE_PROGRAMME.match(show_final)) or re.match(r"(?i)^WWE\b", show_final):
         # Every WWE programme is an episode of ONE show: "WWE". The programme name rides in the episode title.
         programme = _smart_case(re.sub(r"(?i)^WWE\s*", "", show_final).strip() or "Event")
@@ -972,7 +1027,7 @@ def parse_series(raw: str, rules=None) -> SeriesParsed:
         show_final = WWE_SHOW
         ep_title_final = f"{programme} {date_label}".strip() if date_label else (f"{programme} {part_label}".strip() if part_label else programme)
     return SeriesParsed(raw=raw, kind=kind, show=show_final, year=year, season=int(season or 0),
-                        episodes=tuple(sorted(set(episodes))), absolute=absolute, ep_title=ep_title_final, explicit=explicit,
+                        episodes=tuple(sorted(set(episodes))), absolute=absolute or bool(ar and not season), ep_title=ep_title_final, explicit=explicit,
                         special=special, special_label=special_label, resolution=res, source=source,
                         codec=codec, languages=langs, group=group, tags=tags, ext=ext,
                         part=tr_part, uploader=uploader, rule_hits=tuple(dict.fromkeys(rule_hits)))

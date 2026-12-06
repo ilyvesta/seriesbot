@@ -13,11 +13,12 @@ import logging
 import re
 import secrets
 import time
+from alias_integrity import snapshot as alias_snapshot, quarantine_plan, quarantine_one, MAX_ALIASES, ACTIVE_KEY
 from dataclasses import replace
 from html import escape
 
 from normalize import normalize, core_key
-from series_catalog import (SeriesFile, _strip_custom_promos, effective_promos,
+from series_catalog import (SeriesFile, from_message, _strip_custom_promos, effective_promos,
                             alias_title_is_safe, show_id, adopt_episode_number)
 from series_parse import parse_series, strip_title_groups, NON_INDEXABLE_EXTS, SUB_EXTS
 from series_handlers import reparse_downgrade, _identity_destination
@@ -25,8 +26,16 @@ from series_handlers import reparse_downgrade, _identity_destination
 log = logging.getLogger(__name__)
 LIMIT = 100
 SCAN_LIMIT = 2000
+# Only verified newly-supported layouts are recovered automatically from skipped
+# records. Other skips remain for /reparse skipped or explicit run adoption.
+SKIP_LAYOUT = r'^(?:AnimeRG_|\[SO\]\s*\[\d+\s*[-–]|\[(?:KR|TH|CN|JP|TW)\]\s*E)'
+SKIP_QUERY = {'name':{'$regex':SKIP_LAYOUT,'$options':'i'},
+              'category':{'$in':['ambiguous','unreadable','unrecognised_series']},
+              'code':{'$nin':['non_video_file','possible_duplicate']},'repair_original':{'$exists':False}}
+SKIP_RULES = {'animerg_numbered_episode','so_bracketed_episode','fanszz_episode_first'}
 # Mongo patterns narrow candidates; parser evidence decides the proposed change.
 PATTERNS = {
+    'anime-layouts': r'^(?:AnimeRG_|\[SO\]\s*\[\d+\s*[-–])',
     'end': r'(^|[._\s\-(])(?:end|finale|final)(?=$|[._\s\-)])',
     'timestamps': r'^\d{10}[._ -]',
     'codec': r'(?:\d{3,4}p[xh]26[45]|×26[45])',
@@ -38,8 +47,9 @@ PATTERNS = {
     'prefixes': r'^(?:is\s+@ADrama_Lovers|\d{10}[._ -]|@ADrama_Lovers[._ -]|\d{1,3}[._ -]|(?:19|20)\d{2}[._-]\d{2}[._-]\d{2})',
     'episode-titles': r'^\s*(?:S\d{1,2}[ ._-]*E\d{1,4}|\d{1,2}x\d{1,4}|E(?:P(?:ISODE)?)?[ ._-]*\d{1,4})',
 }
-HELP = '''<b>Catalogue repair (v17.3.1)</b>
-/repair all — one approval for all known candidate patterns
+HELP = '''<b>Catalogue repair (v17.4)</b>
+/repair all — quarantine unsafe aliases then repair known patterns and affected shows
+/repair aliases — read-only alias integrity summary
 /repair all deep — one approval for a complete file identity scan
 /repair bulk CATEGORY [argument] — one approval for a targeted operation (e.g. /repair bulk end or /repair bulk show Shameless US)
 /repair bulk isolate all — explicitly return confirmed unresolved records to skipped review
@@ -250,7 +260,7 @@ async def propose(ctx, old, mode, dest, promos, rules, manual, aliases, unattend
     # Do not rewrite numbering based on a different weak reading. Known new
     # parser fixes may change the number only in an explicit reviewed run.
     changed_number=(p.season,p.episodes,p.kind)!=(old.season,old.episodes,old.kind)
-    verified_rule=bool(set(p.rule_hits)&{'uploader_sketch','numbered_hamish_macbeth','dated_programme_prefix'})
+    verified_rule=bool(set(p.rule_hits)&{'uploader_sketch','numbered_hamish_macbeth','dated_programme_prefix','animerg_numbered_episode','so_bracketed_episode','fanszz_episode_first','anime_gallery_special'})
     explicit_correction=(mode=='show' and sid!=old.sid and (p.explicit or p.uploader or re.search(r'(?i)\bystv\b',old.name)))
     if changed_number and not (verified_rule or explicit_correction):
         return _review(old,f'Numbering differs: S{p.season} E{list(p.episodes)}; use /repair run after checking')
@@ -295,12 +305,12 @@ async def propose_all(ctx, old, p, promos, rules, aliases):
     # Most valid records in a deep scan need no database lookups at all.
     codec_fix=bool(re.search(PATTERNS['codec'],old.name,re.I))
     known=bool(set(p.rule_hits)&{'finale_end','finale_word','timestamp_prefix','numbered_upload_prefix',
-                                'uploader_sketch','numbered_hamish_macbeth','dated_programme_prefix'})
+                                'uploader_sketch','numbered_hamish_macbeth','dated_programme_prefix','animerg_numbered_episode','so_bracketed_episode','fanszz_episode_first','anime_gallery_special'})
     promo_fix=key(_strip_custom_promos(old.show,promos))==key(cand) and key(old.show)!=key(cand)
     identity=(key(old.show)!=key(title) or (p.year is not None and p.year!=old.year))
     # Do not manufacture yearless twins or rename an existing identity just
     # because the filename omits its year or has different punctuation/case.
-    number_rule=bool(set(p.rule_hits)&{'uploader_sketch','numbered_hamish_macbeth','dated_programme_prefix'})
+    number_rule=bool(set(p.rule_hits)&{'uploader_sketch','numbered_hamish_macbeth','dated_programme_prefix','animerg_numbered_episode','so_bracketed_episode','fanszz_episode_first','anime_gallery_special'})
     number_proven=bool(p.explicit or p.from_caption or number_rule or re.search(r'(?i)\bystv\b',old.name))
     if not identity and (not changed_number or not number_proven) and not codec_fix:
         return _review(old,'Numbering differs; verify manually') if changed_number else None
@@ -350,6 +360,8 @@ async def propose_all(ctx, old, p, promos, rules, aliases):
     if changed_number:
         new=replace(new,season=p.season,episodes=p.episodes,kind=p.kind,absolute=p.absolute,
                     special=p.special,special_label=p.special_label,ep_title=p.ep_title or old.ep_title,part=p.part or old.part)
+    if identity and p.special and 'anime_gallery_special' in p.rule_hits and not old.special:
+        new=replace(new,special=True,special_label=p.special_label)
     if new.as_doc()==old.as_doc(): return None
     return {'before':old.as_doc(),'after':new.as_doc(),'reason':'Conservative automatic correction'}
 
@@ -358,6 +370,25 @@ async def scan(ctx, uid, mode, argument, cursor=None, spec=None, bulk=None, prev
     cat=ctx.series_catalog
     promos,rules,manual=await _inputs(ctx); aliases=await cat.alias_map()
     query,dest=await query_for(ctx,mode,argument,promos=promos) if spec is None else (json.loads(spec['query']),spec['dest'])
+    if bulk and mode=='all' and spec is None:
+        rows,shows,targets,bad,affected=await alias_snapshot(cat)
+        entries=quarantine_plan(rows,bad)
+        # Previous interrupted/cancelled alias cleanup still needs file repair.
+        async for d in cat.maintenance_state.find({'_id':{'$regex':'^alias174:'}}, {'original':1}):
+            original=d.get('original') or {}
+            affected.update(str(original[x]) for x in ('id','sid') if original.get(x))
+            if len(affected)>2*MAX_ALIASES: raise ValueError('Alias repair history exceeds the safe bound; use targeted deep scan after review.')
+        bulk=copy.deepcopy(bulk)
+        bulk.update(alias_entries=entries,alias_pos=0,alias_removed=0,alias_held=0,
+                    alias_affected=len(affected),alias_unsafe=len(bad),alias_done=not entries,
+                    count_ids=sorted(affected),count_pos=0,count_fixed=0,count_held=0,count_done=not affected,
+                    skip_candidates=await cat.skips.count_documents(SKIP_QUERY),skip_cursor=None,skip_pending=None,
+                    skip_checked=0,skip_recovered=0,skip_held=0,skip_done=False)
+        bulk['skip_done']=not bulk['skip_candidates']
+        if affected and query:
+            query={'$or':[query,{'sid':{'$in':sorted(affected)}}]}
+        aliases={old:(target,shows[target].get('title'),shows[target].get('year'),bool(shows[target].get('manual_title')))
+                 for old,target in targets.items()}
     config=fingerprint([promos,rules])
     if bulk and bulk.get('config') and bulk['config']!=config:
         raise ValueError('Parser rules or promos changed. Cancel this bulk job and start a fresh preview.')
@@ -555,8 +586,12 @@ async def apply(ctx,uid,token=None,resume=False):
                             or fingerprint([promos,rules])!=plan['config']):
                         plan['held']+=1
                     else:
-                        cat._alias_cache=(0.0,{})
-                        aliases=await cat.alias_map()
+                        from series_catalog import _resolve_parsed
+                        parsed=parse_series(_strip_custom_promos(old.name,promos),rules=rules)
+                        resolved,_=_resolve_parsed(old.name,old.caption,promos,rules=rules)
+                        seeds={show_id(strip_title_groups(x.show,promos),x.year) for x in (parsed,resolved) if x.show}
+                        _, ss, targets, _, _=await alias_snapshot(cat,seeds)
+                        aliases={src:(dst,ss[dst].get('title'),ss[dst].get('year'),bool(ss[dst].get('manual_title'))) for src,dst in targets.items()}
                         fresh=await propose(ctx,old,plan['mode'],plan['spec']['dest'],promos,rules,manual,aliases,unattended=bool(plan.get('bulk')))
                         if not fresh or fresh['after']!=a or await cat.resolve_alias(a['sid'])!=a['sid']:
                             plan['held']+=1
@@ -576,7 +611,7 @@ async def apply(ctx,uid,token=None,resume=False):
 # status=complete, so a restart cannot double-count or skip an approved page.
 def _bulk_active(plan):
     return bool(plan and plan.get('bulk') and plan['status'] not in ('discarded','cancelled')
-                and not (plan['status']=='complete' and plan['done']))
+                and not (plan['status']=='complete' and plan['done'] and plan['bulk'].get('count_done',True) and plan['bulk'].get('skip_done',True)))
 
 
 def new_bulk():
@@ -604,12 +639,22 @@ def _bulk_account(plan):
 def bulk_preview(plan,page=1):
     b=plan['bulk']; status=plan['status']
     title=escape(plan['mode']+' '+plan['argument'])
-    lines=[f'<b>Bulk repair {title.strip()} — {escape(status)}</b>',
+    phase=status
+    if _bulk_active(plan) and b['approved']:
+        if not b.get('alias_done',True): phase='alias quarantine'
+        elif status=='complete' and plan['done'] and not b.get('count_done',True): phase='affected-show recount'
+        elif status=='complete' and plan['done'] and not b.get('skip_done',True): phase='skipped recovery'
+    lines=[f'<b>Bulk repair {title.strip()} — {escape(phase)}</b>',
            f'Job {b["id"]} · completed batches {b["batches"]:,}',
            f'Checked {b["scanned"]:,} · repaired {b["applied"]:,} · review only {b["review"]:,} · held at write {b["held"]:,}']
     if status in ('preview','applying'):
         n=sum(x['after'] is not None or bool(x.get('skip')) for x in plan['items'])
         lines.append(f'Current batch: checked {plan["scanned"]:,} · actionable {n} · review only {len(plan["items"])-n} · applied {plan["applied"]} · held {plan["held"]}')
+    if 'alias_entries' in b:
+        lines.append(f'Alias integrity: {b["alias_unsafe"]:,} unsafe paths · {len(b["alias_entries"]):,} edges planned for quarantine · {b["alias_removed"]:,} backed up/quarantined · {b["alias_held"]:,} changed/held')
+        lines.append(f'Affected identity IDs: {b["alias_affected"]:,}. Alias quarantine runs before file changes; original edges are journalled.')
+        lines.append(f'Affected counts: {b["count_pos"]:,}/{len(b["count_ids"]):,} checked · {b["count_fixed"]:,} corrected · {b["count_held"]:,} held')
+        lines.append(f'Skipped-layout candidates: {b["skip_candidates"]:,} · checked {b["skip_checked"]:,} · recovered {b["skip_recovered"]:,} · held {b["skip_held"]:,}. Only verified uploader layouts; other skips stay unchanged.')
     if not b['approved'] and status=='preview':
         lines.extend(['This is a sample, NOT a complete dry-run count. One approval authorizes future matching batches under the same policy and parser settings.',
                       ('WARNING: this explicitly moves matching unresolved catalogue records to skipped review, preserving their Telegram references and original modeled records. Back up first.' if plan['mode']=='isolate' else 'No page-by-page confirmation. Unresolved identities are held. /repair all never isolates files; explicit bulk isolate is separate.'),
@@ -639,21 +684,154 @@ def bulk_preview(plan,page=1):
     return '\n'.join(lines)
 
 
-async def run_bulk(ctx,uid,token=None,resume=False,notify=None):
+async def _finish_counts(ctx,uid,p):
+    cat=ctx.series_catalog
+    async with cat._catalogue_write('repair.alias.recount'):
+        p=await _load(ctx,uid); b=p['bulk']
+        if b.get('count_done',True): return p
+        sid=b['count_ids'][b['count_pos']]
+        docs=await cat.shows.find({'_id':sid},{'count':1}).limit(2).to_list(length=2)
+        n=await cat.files.count_documents({'sid':sid})
+        # Keep empty identities and their links here; don't guess a missing
+        # identity or overwrite conflicting physical show documents.
+        if len(docs)==1:
+            if docs[0].get('count')!=n:
+                await cat.shows.update_one({'_id':sid},{'$set':{'count':n}})
+                cat.clear_cache(); b['count_fixed']+=1
+        elif docs or n: b['count_held']+=1
+        b['count_pos']+=1; b['count_done']=b['count_pos']>=len(b['count_ids'])
+        await _save_progress(ctx,uid,p)
+        return p
+
+
+async def _recover_skip(ctx,uid,p,client,promos,rules):
+    """A durable, single-post skip cursor; no content downloads. Re-read the
+    live Telegram message, verify the known filename convention, and reuse
+    normal indexing. If interrupted after an insert, the saved candidate can
+    be checked again without re-adding the file.
+    """
+    cat=ctx.series_catalog
+    if client is None: raise ValueError('Telegram connection is required for skipped recovery. Resume through the bot command.')
+    async with cat._catalogue_write('repair.skip.preview'):
+        p=await _load(ctx,uid); b=p['bulk']
+        if b.get('skip_done',True): return p
+        if not b['skip_pending']:
+            q=dict(SKIP_QUERY)
+            if b['skip_cursor'] is not None: q['_id']={'$gt':b['skip_cursor']}
+            docs=await cat.skips.find(q,{'name':1,'channel':1,'message_id':1}).sort('_id',1).limit(1).to_list(length=1)
+            if not docs:
+                b['skip_done']=True; await _save_progress(ctx,uid,p); return p
+            b['skip_pending']=docs[0]; await _save_progress(ctx,uid,p)
+        d=b['skip_pending']
+    expected=parse_series(_strip_custom_promos(d.get('name',''),promos),rules=rules)
+    rec=None
+    if expected.kind=='episode' and expected.show and set(expected.rule_hits)&SKIP_RULES:
+        try:
+            ch,mid=int(d['channel']),int(d['message_id'])
+            m=await client.get_messages(ch,mid)
+            if isinstance(m,list): m=next((x for x in m if getattr(x,'id',None)==mid),None)
+            if m and not getattr(m,'empty',False) and getattr(getattr(m,'chat',None),'id',None)==ch and getattr(m,'id',None)==mid:
+                r=from_message(m,promos=promos,rules=rules)
+                if r and (r.sid,r.season,r.episodes)==(show_id(expected.show,expected.year),expected.season,expected.episodes):
+                    from series_catalog import _parse_series_text
+                    cp=_parse_series_text(r.caption,promos,rules=rules) if r.caption else None
+                    if not (cp and cp.kind in ('episode','pack') and cp.show and (cp.explicit or cp.uploader) and
+                            (show_id(cp.show,cp.year)!=r.sid or cp.episodes!=r.episodes or (cp.season and r.season and cp.season!=r.season))):
+                        rec=r
+        except Exception:
+            # Inaccessible/deleted messages and transient Telegram errors are
+            # held, never remove their skipped record. Retry on a future run.
+            log.warning('Skipped recovery fetch failed',exc_info=True)
+    if ctx.maintenance_stop.is_set(): return p
+    async with cat._catalogue_write('repair.skip.apply'):
+        p=await _load(ctx,uid); b=p['bulk']
+        if b['skip_pending']!=d: raise ValueError('Skipped checkpoint changed; resume current repair.')
+        current=await cat.skips.find_one({'_id':d['_id']})
+        live_promos,live_rules,_=await _inputs(ctx)
+        if fingerprint([live_promos,live_rules])!=b['config']:
+            raise ValueError('Parser settings changed during Telegram fetch. Resume only after restoring settings.')
+        recovered=False
+        if rec and fingerprint([promos,rules])==b['config']:
+
+            canonical=await cat.canonicalize_record(rec)
+            old=await cat.get_file(rec.uid)
+            same=lambda r:r and (r.sid,r.season,r.episodes,r.channel,r.message_id)==(rec.sid,rec.season,rec.episodes,rec.channel,rec.message_id)
+            if canonical.sid==rec.sid and not canonical.manual_title:
+                if current and current.get('name')==d.get('name') and current.get('category') in SKIP_QUERY['category']['$in'] and not current.get('repair_original') and current.get('code') not in SKIP_QUERY['code']['$nin'] and not old:
+                    await cat.add([rec]); old=await cat.get_file(rec.uid)
+                if same(old) and (not current or current.get('name')==d.get('name')):
+                    # Also covers a crash after insertion but before recount.
+                    if await cat.shows.find_one({'_id':rec.sid}): await cat.refresh_show_counts([rec.sid])
+                    else: await cat.refresh_show_counts([], (rec.sid,rec.show,rec.year))
+                    if current and current.get('name')==d.get('name') and current.get('category') in SKIP_QUERY['category']['$in'] and not current.get('repair_original') and current.get('code') not in SKIP_QUERY['code']['$nin']:
+                        await cat.skips.delete_many({'_id':d['_id'],'name':d.get('name'),'category':current['category'],'repair_original':{'$exists':False}})
+                    recovered=True
+        b['skip_checked']+=1
+        b['skip_recovered' if recovered else 'skip_held']+=1
+        b['skip_cursor']=d['_id']; b['skip_pending']=None
+        await _save_progress(ctx,uid,p); return p
+
+
+async def run_bulk(ctx,uid,token=None,resume=False,notify=None,client=None):
     cat=ctx.series_catalog
     async with cat._catalogue_write('repair.bulk.approve'):
         p=await _load(ctx,uid)
         if not _bulk_active(p): raise ValueError('No unfinished bulk repair.')
         if resume:
             if not p['bulk']['approved']: raise ValueError('Approve the bulk preview first.')
+            if p['mode']=='all' and 'alias_entries' not in p['bulk']:
+                if p['status']=='applying' and p['pending']:
+                    # Finish a legacy interrupted write using its recorded
+                    # before/after state. Do not resume the old whole sweep.
+                    await apply(ctx,uid,resume=True)
+                    raise ValueError('Legacy pending batch recovered. Cancel the old job and start /repair all.')
+                raise ValueError('Legacy bulk job. Cancel it and start /repair all with v17.4.')
         else:
             if p['status']!='preview' or p['bulk']['approved'] or p['token']!=token:
                 raise ValueError('Wrong or expired bulk approval token. Nothing changed.')
             promos,rules,_=await _inputs(ctx)
             if fingerprint([promos,rules])!=p['bulk']['config']:
                 raise ValueError('Parser rules or promos changed. Discard and start a fresh preview.')
+            if p['mode']=='all':
+                if 'alias_entries' not in p['bulk']:
+                    raise ValueError('Old repair preview. Discard and start /repair all with v17.4.')
+                rows,_,_,bad,_=await alias_snapshot(cat)
+                if quarantine_plan(rows,bad)!=p['bulk']['alias_entries']:
+                    raise ValueError('Alias graph changed since preview. Discard and start /repair all again.')
+                if p['bulk']['alias_entries']:
+                    await cat.maintenance_state.update_one({'_id':ACTIVE_KEY},{'$set':{'entries':p['bulk']['alias_entries']}},upsert=True)
+                    cat.clear_cache()
             p['bulk']['approved']=True
             await _save_progress(ctx,uid,p)
+    last_edit=0.0
+    # Journal and quarantine every approved suspect edge before touching files.
+    # The saved position is advanced only after the exact edge was checked.
+    while not ctx.maintenance_stop.is_set():
+        async with cat._catalogue_write('repair.alias.quarantine'):
+            p=await _load(ctx,uid)
+            if not _bulk_active(p): return p
+            b=p['bulk']
+            if b.get('alias_done',True): break
+            promos,rules,_=await _inputs(ctx)
+            if fingerprint([promos,rules])!=b['config']:
+                raise ValueError('Parser rules or promos changed. Stop/cancel and start a fresh preview.')
+            entry=b['alias_entries'][b['alias_pos']]
+            if await quarantine_one(cat,entry): b['alias_removed']+=1
+            else: b['alias_held']+=1
+            b['alias_pos']+=1
+            b['alias_done']=b['alias_pos']>=len(b['alias_entries'])
+            await _save_progress(ctx,uid,p)
+            if b['alias_done']:
+                # Only clear the blocklist after every approved edge is gone
+                # or no longer matches its preview. A crash leaves it fail-closed.
+                await cat.maintenance_state.delete_one({'_id':ACTIVE_KEY,'entries':b['alias_entries']})
+                cat.clear_cache()
+        if notify and time.monotonic()-last_edit>=30:
+            try: await notify(bulk_preview(p))
+            except Exception: log.warning('Alias repair progress edit failed',exc_info=True)
+            last_edit=time.monotonic()
+        await asyncio.sleep(.02)
+    if ctx.maintenance_stop.is_set(): return await _load(ctx,uid)
     last_edit=0.0
     while not ctx.maintenance_stop.is_set():
         p=await _load(ctx,uid)
@@ -667,7 +845,14 @@ async def run_bulk(ctx,uid,token=None,resume=False,notify=None):
         if p['status']=='applying': p=await apply(ctx,uid,resume=True)
         elif p['status']=='preview': p=await apply(ctx,uid,p['token'])
         elif p['status']=='complete':
-            p=await scan(ctx,uid,p['mode'],p['argument'],p['cursor'],p['spec'],bulk=p['bulk'],previous=p['token'])
+            if not p['done']:
+                p=await scan(ctx,uid,p['mode'],p['argument'],p['cursor'],p['spec'],bulk=p['bulk'],previous=p['token'])
+            elif not p['bulk'].get('count_done',True):
+                p=await _finish_counts(ctx,uid,p)
+            elif not p['bulk'].get('skip_done',True):
+                p=await _recover_skip(ctx,uid,p,client,promos,rules)
+                await asyncio.sleep(.15)
+            else: return p
         else: return p
         if notify and time.monotonic()-last_edit>=30:
             try: await notify(bulk_preview(p))
@@ -680,13 +865,13 @@ async def cancel_bulk(ctx,uid):
     async with ctx.series_catalog._catalogue_write('repair.bulk.cancel'):
         p=await _load(ctx,uid)
         if not _bulk_active(p): raise ValueError('No unfinished bulk repair.')
-        if p['pending']: raise ValueError('An interrupted write needs recovery. /repair resume first.')
+        if p['pending'] or p['bulk'].get('skip_pending'): raise ValueError('An interrupted write needs recovery. /repair resume first.')
         if p['status']=='applying': _bulk_account(p)
         p['status']='cancelled'; await _save_progress(ctx,uid,p)
         return p
 
 
-async def command(ctx, uid, args, say, spawn):
+async def command(ctx, uid, args, say, spawn, client=None):
     if not getattr(ctx,'series_catalog',None): return await say('Series catalogue is not connected.')
     if not args: return await say(HELP)
     mode=args[0].lower(); arg=' '.join(args[1:]).strip()
@@ -694,6 +879,15 @@ async def command(ctx, uid, args, say, spawn):
         if ctx.maintenance=='repair': ctx.maintenance_stop.set(); return await say('Stop requested; current item will finish.')
         return await say('No repair running.')
     if mode=='history': return await say(await history_report(ctx,uid))
+    if mode=='aliases':
+        rows,_,_,bad,affected=await alias_snapshot(ctx.series_catalog)
+        entries=quarantine_plan(rows,bad)
+        reasons={}
+        for reason in bad.values(): reasons[reason]=reasons.get(reason,0)+1
+        lines=[f'<b>Alias integrity audit</b> · {len(rows):,} physical records',f'Unsafe paths: {len(bad):,} · quarantine candidates: {len(entries):,} · affected IDs: {len(affected):,}']
+        lines.extend(f'{escape(reason)}: {count:,}' for reason,count in sorted(reasons.items()))
+        lines.append('Read-only. /repair all previews one approval for alias quarantine and affected-file repair.')
+        return await say('\n'.join(lines))
     if mode=='runs':
         m=re.fullmatch(r'(-?\d+)(?:\s+(\d+))?',arg)
         if not m: return await say('Usage: /repair runs CHANNEL [AFTER_MESSAGE] — use the numeric source channel ID.')
@@ -731,7 +925,7 @@ async def command(ctx, uid, args, say, spawn):
     async def job():
         try:
             if mode in ('apply','resume'):
-                if p and p.get('bulk'): result=await run_bulk(ctx,uid,arg,resume=mode=='resume',notify=progress.edit_text)
+                if p and p.get('bulk'): result=await run_bulk(ctx,uid,arg,resume=mode=='resume',notify=progress.edit_text,client=client)
                 else: result=await apply(ctx,uid,arg,resume=mode=='resume')
             elif mode in ('all','bulk'):
                 if mode=='all': target,argument='all',arg

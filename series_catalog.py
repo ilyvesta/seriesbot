@@ -197,6 +197,9 @@ def _strip_custom_promos(value: str, promos=()) -> str:
     for phrase in sorted((str(x).strip() for x in (promos or ()) if str(x).strip()),key=len,reverse=True):
         words=[w for w in re.split(r"[\s._-]+",phrase) if w]
         if not words: continue
+        if phrase.casefold() == 'animerg':
+            from series_parse import animerg_episode
+            if animerg_episode(text): continue
         token=r"[\s._-]+".join(re.escape(w) for w in words)
         # A leading promo must end at a real delimiter or closing bracket.
         text=re.sub(r"(?i)^\s*(?:[\[({]\s*)?"+token+r"(?:\s*[\])}])?\s*(?:[-–—|:_.]+\s*|\s+)", "", text)
@@ -314,6 +317,9 @@ def adopt_episode_number(name: str, legacy_season: int | None = None):
             if n // 100 == int(legacy_season) and n % 100 > 0:
                 return int(legacy_season), n % 100
         return None
+    from series_parse import bracketed_so_episode
+    bracket=bracketed_so_episode(name)
+    if bracket: return None,bracket[1]
     p = parse_series("Show " + base)
     if p.kind == "episode" and p.episodes and not p.special:
         return (p.season or None), int(p.episodes[0])
@@ -985,18 +991,10 @@ class MongoSeriesCatalog:
         self._invalidate_show(r.sid)
         return r
     async def _canonicalize_batch(self, records):
-        direct = {r.sid: r.sid for r in records}
-        for _ in range(8):
-            ids = list(set(direct.values()))
-            rows = {str(d["_id"]): str(d["sid"]) async for d in self.aliases.find({"_id": {"$in": ids}}, {"sid": 1}) if d.get("sid")}
-            nxt = {old: rows.get(target, target) for old, target in direct.items()}
-            if nxt == direct: break
-            direct = nxt
-        shows = {}
-        async for d in self.shows.find({"_id": {"$in": list(set(direct.values()))}}, {"title": 1, "year": 1, "manual_title": 1}):
-            sid = str(d["_id"])
-            if sid not in shows or d.get("manual_title"):
-                shows[sid] = d
+        from alias_integrity import snapshot
+        if not records: return []
+        _, shows, safe, _, _ = await snapshot(self, {r.sid for r in records})
+        direct = {r.sid: safe.get(r.sid, r.sid) for r in records}
         promos = ()
         if any(k != v for k, v in direct.items()):
             setting = await self._db.settings.find_one({"_id": "main"}, {"series_promos": 1}) or {}
@@ -1077,24 +1075,10 @@ class MongoSeriesCatalog:
         """Build the compatibility map with bounded Mongo round trips, not N+1 queries."""
         now=time.monotonic()
         if now-self._alias_cache[0]<60: return self._alias_cache[1]
-        rows=[row async for row in self.aliases.find({},batch_size=500)]
-        direct={str(r.get("_id","")):str(r.get("sid","")) for r in rows if r.get("_id") and r.get("sid")}
-        targets=set(direct.values())
-        # Resolve alias chains in memory; fetch all canonical show documents at once.
-        mapping={}
-        for old in direct:
-            target=old; seen=set()
-            for _ in range(8):
-                nxt=direct.get(target,target)
-                if nxt==target or target in seen: break
-                seen.add(target); target=nxt
-            if target: mapping[old]=target
-        canonical=set(mapping.values())
-        shows={str(d["_id"]):d async for d in self.shows.find({"_id":{"$in":list(canonical)}},{"title":1,"year":1,"manual_title":1})} if canonical else {}
-        result={}
-        for old,target in mapping.items():
-            d=shows.get(target)
-            if d: result[old]=(target,d.get("title"),d.get("year"),bool(d.get("manual_title",False)))
+        from alias_integrity import snapshot
+        _, shows, mapping, _, _ = await snapshot(self)
+        result={old:(target,shows[target].get('title'),shows[target].get('year'),bool(shows[target].get('manual_title')))
+                for old,target in mapping.items()}
         self._alias_cache=(now,result)
         return result
 
@@ -1108,21 +1092,27 @@ class MongoSeriesCatalog:
         return int(getattr(result,"deleted_count",0))
 
     async def resolve_alias(self, sid: str):
-        current=str(sid); seen=set()
-        for _ in range(8):
-            if current in seen: break
-            seen.add(current)
-            row=await self.aliases.find_one({"_id":current},{"sid":1})
-            target=str(row.get("sid")) if row and row.get("sid") else current
-            if target==current: break
-            current=target
-        return current
+        from alias_integrity import snapshot
+        _, _, targets, _, _ = await snapshot(self, {str(sid)})
+        return targets.get(str(sid),str(sid))
     async def get_file(self, uid: str):
         d=await self.files.find_one({"_id":uid}); return SeriesFile.from_doc(d) if d else None
     @_catalogue_mutation
     async def merge_show_ids(self, survivor: str, removed: list[str], title: str, year: int | None):
         removed=list(set(removed)-{survivor})
         if not removed: return 0
+        # Reject existing outgoing survivor edges (including cycles), and
+        # removed identities already redirected elsewhere. Never create a reverse edge.
+        from alias_integrity import snapshot
+        rows, _, _, bad, _ = await snapshot(self, {survivor,*removed})
+        for row in rows:
+            source,target=str(row['_id']),str(row.get('sid') or '')
+            if source==survivor and target!=survivor:
+                raise ValueError('Survivor has an outgoing alias. Run /repair all before merging.')
+            if source in removed and target not in (source,survivor):
+                raise ValueError('Source already aliases another identity. Run /repair all before merging.')
+            if source in {survivor,*removed} and source in bad:
+                raise ValueError('Unsafe alias graph. Run /repair all before merging.')
         old=await self.shows.find_one({"_id":survivor}) or {}
         keep_manual=bool(old.get("manual_title",False))
         if keep_manual:
@@ -1399,7 +1389,7 @@ class MongoSeriesCatalog:
         self._cache.clear(); self._alias_cache=(0.0,{})
 
     @_catalogue_mutation
-    async def bulk_update_files(self, news: list) -> int:
+    async def bulk_update_files(self, news: list, preserve_identity=False) -> int:
         """Write several re-parsed records in ONE round trip (shows are rebuilt afterwards)."""
         if not news: return 0
         from pymongo import UpdateOne
@@ -1408,9 +1398,10 @@ class MongoSeriesCatalog:
         current = {d["_id"]: d async for d in self.files.find({"_id": {"$in": [n.uid for n in news]}}, {"sid": 1, "show": 1, "year": 1, "manual_title": 1, "adopted": 1})}
         sids = list({d.get("sid") for d in current.values() if d.get("sid")})
         locks = {d["_id"]: d async for d in self.shows.find({"_id": {"$in": sids}, "manual_title": True}, {"title": 1, "year": 1})}
-        for n in await self._canonicalize_batch(news):
+        for n in (news if preserve_identity else await self._canonicalize_batch(news)):
             old = current.get(n.uid)
             if not old or old.get("adopted"): continue
+            if preserve_identity and (n.sid,n.show,n.year)!=(old.get("sid"),old.get("show"),old.get("year")): continue
             lock = locks.get(old.get("sid"))
             if old.get("manual_title") or lock:
                 n = replace(n, sid=old["sid"], show=(lock or {}).get("title") or old.get("show"), year=(lock or old).get("year"), manual_title=True)

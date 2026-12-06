@@ -2307,7 +2307,6 @@ async def _process_index_batch(ctx: Ctx, client, batch, *, announce: bool):
     cat = ctx.series_catalog
     settings = await ctx.settings()
     records, skips = [], []
-    aliases = await cat.alias_map()
     for kind, payload in batch:
         if kind != "raw":
             log.warning("discarding unsupported legacy index queue item kind=%s",kind)
@@ -2317,7 +2316,7 @@ async def _process_index_batch(ctx: Ctx, client, batch, *, announce: bool):
             document=media if payload.get("media_kind")=="document" else None,
             video=media if payload.get("media_kind")=="video" else None,
             audio=media if payload.get("media_kind")=="audio" else None)
-        rec = from_message(msg,promos=settings.get("series_promos",[]),aliases=aliases,rules=settings.get("parser_rules"))
+        rec = from_message(msg,promos=settings.get("series_promos",[]),rules=settings.get("parser_rules"))
         (skips if rec is None else records).append(payload if rec is None else rec)
     if skips:
         await cat.add_skip_payloads(skips,promos=settings.get("series_promos",[]))
@@ -2449,7 +2448,6 @@ async def catchup_channel(ctx: Ctx, client, ch: int, lo: int, hi: int | None = N
     from series_catalog import from_message
     cat = ctx.series_catalog
     settings = await ctx.settings()
-    aliases = await cat.alias_map()
     pos, empty, scanned, recovered, seen_max = max(1, lo), 0, 0, 0, 0
     while scanned < max_ids and (hi is None or pos <= hi):
         end = min(pos + 200, pos + max_ids - scanned, hi + 1 if hi is not None else pos + 200)
@@ -2467,7 +2465,7 @@ async def catchup_channel(ctx: Ctx, client, ch: int, lo: int, hi: int | None = N
                 payload = _payload_of(m)
                 if payload is None:
                     continue
-                rec = from_message(m, promos=settings.get("series_promos", []), aliases=aliases, rules=settings.get("parser_rules"))
+                rec = from_message(m, promos=settings.get("series_promos", []), rules=settings.get("parser_rules"))
                 (skips if rec is None else recs).append(payload if rec is None else rec)
             if recs:
                 added, _known, _dupes, fresh = await cat.add(recs, include_added=True)
@@ -2701,10 +2699,9 @@ async def run_index(ctx: Ctx, client, status, targets: list[tuple[int, int, int 
                         records = []
                         from series_catalog import from_message
                         settings = await ctx.settings()
-                        aliases = await ctx.series_catalog.alias_map()
                         for item in live:
                             batch.seen += 1
-                            rec = from_message(item, promos=settings.get("series_promos", []), aliases=aliases, rules=settings.get("parser_rules"))
+                            rec = from_message(item, promos=settings.get("series_promos", []), rules=settings.get("parser_rules"))
                             if rec is None:
                                 batch.series += 1
                                 await ctx.series_catalog.add_skip(item,promos=settings.get("series_promos", []))
@@ -3373,7 +3370,7 @@ async def on_admin_cmd(ctx: Ctx, client, m) -> None:
         await say("Short titles no longer require an allow-list." if ctx.is_admin(uid) else "Admins only.")
     elif cmd == "repair":
         from catalogue_repair import command
-        await command(ctx, uid, args, say, _spawn)
+        await command(ctx, uid, args, say, _spawn, client=client)
     elif cmd == "identities":
         if not ctx.is_admin(uid):
             await say("Admins only.")

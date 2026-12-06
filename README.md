@@ -1,6 +1,10 @@
-# Exivum SeriesBot v17
+# Exivum SeriesBot v17.4
 
 Series catalogue bot for Telegram. Uses the existing MongoDB collections and document fields; no destructive schema migration is performed.
+
+## v17.4 catalogue integrity upgrade
+
+Read `REPAIR-v17.4.md` before deployment. Stop legacy maintenance and back up both databases. `/repair all` now audits and quarantines unsafe aliases before repairing affected files, recounting shows and recovering verified skipped layouts. One approval covers the full operation. `/repair aliases` is read-only. No repair runs on startup.
 
 ## v17 upgrade
 
@@ -350,3 +354,11 @@ Published manual and automatic series digest lists use unnumbered entries, plain
 A blocked catalogue reservation no longer makes the skip-category startup migration fatal. Telegram starts first; the migration is deferred, recorded once complete and retried in the background. `/lockstatus` includes operation names for new reservations, and `/lockrecover OWNER stopped` remains explicit and owner-conditional. No reservation is stolen by age alone. See [CHANGELOG-v17.2.md](CHANGELOG-v17.2.md).
 
 For Koyeb use the Dockerfile builder (includes native TgCrypto 1.2.5) and the configured `PORT` (default 10000). Use HTTP GET `/` as the service liveness check and `/health` as diagnostic monitoring; the latter intentionally returns 503 for blocked indexing. Keep a single bot instance; stop the previous instance before recovering a lock. No new environment variables or catalogue reparse are required. A hard-killed writer can still require manual stopped-worker recovery; this is deliberately fail-closed. Native Docker build and live deployment were not validated in the local sandbox.
+
+## v17.3: targeted catalogue repair
+
+See [CHANGELOG-v17.3.md](CHANGELOG-v17.3.md) and [REPAIR-v17.3.md](REPAIR-v17.3.md). `/repair` is an admin-only command. Preview END/Finale cleanup, target a contaminated source show, discover and adopt already-indexed episode-title runs, inspect numbering/codec/prefix errors, and explicitly isolate unresolved records without deleting Telegram posts. All writes require a current preview token; interrupted confirmed work can resume from a durable item cursor. The v17.2 web-link patch is integrated. No automatic catalogue reparse or new environment variable is introduced.
+
+## v17.3.1: one-approval bulk repair
+
+See [REPAIR-v17.3.1.md](REPAIR-v17.3.1.md) and [CHANGELOG-v17.3.1.md](CHANGELOG-v17.3.1.md). `/repair all` previews a sample and `/repair apply TOKEN` approves the entire candidate sweep. Internal batches advance automatically; `/repair stop`, `/repair resume`, `/repair status` and `/repair cancel` manage the durable job. `/repair all deep` checks all files, while `/repair bulk CATEGORY [argument]` handles targeted jobs. Uncertain records remain unchanged unless an explicit isolation job is approved. No new environment variables or automatic startup repairs.
