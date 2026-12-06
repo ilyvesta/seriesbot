@@ -13,7 +13,7 @@ import logging
 import re
 import secrets
 import time
-from alias_integrity import snapshot as alias_snapshot, quarantine_plan, quarantine_one, MAX_ALIASES, ACTIVE_KEY
+from alias_integrity import snapshot as alias_snapshot, reviewed_quarantine_plan, quarantine_one, MAX_ALIASES, ACTIVE_KEY
 from dataclasses import replace
 from html import escape
 
@@ -415,7 +415,7 @@ async def scan(ctx, uid, mode, argument, cursor=None, spec=None, bulk=None, prev
     query,dest=await query_for(ctx,mode,argument,promos=promos) if spec is None else (json.loads(spec['query']),spec['dest'])
     if bulk and mode=='all' and spec is None:
         rows,shows,targets,bad,affected=await alias_snapshot(cat)
-        entries=quarantine_plan(rows,bad)
+        entries=await reviewed_quarantine_plan(cat,rows,bad)
         # Previous interrupted/cancelled alias cleanup still needs file repair.
         async for d in cat.maintenance_state.find({'_id':{'$regex':'^alias174:'}}, {'original':1}):
             original=d.get('original') or {}
@@ -852,7 +852,7 @@ async def run_bulk(ctx,uid,token=None,resume=False,notify=None,client=None):
                 if 'alias_entries' not in p['bulk']:
                     raise ValueError('Old repair preview. Discard and start /repair all with v17.5.')
                 rows,_,_,bad,_=await alias_snapshot(cat)
-                if quarantine_plan(rows,bad)!=p['bulk']['alias_entries']:
+                if await reviewed_quarantine_plan(cat,rows,bad)!=p['bulk']['alias_entries']:
                     raise ValueError('Alias graph changed since preview. Discard and start /repair all again.')
                 if p['bulk']['alias_entries']:
                     await cat.maintenance_state.update_one({'_id':ACTIVE_KEY},{'$set':{'entries':p['bulk']['alias_entries']}},upsert=True)
@@ -876,12 +876,19 @@ async def run_bulk(ctx,uid,token=None,resume=False,notify=None,client=None):
             else: b['alias_held']+=1
             b['alias_pos']+=1
             b['alias_done']=b['alias_pos']>=len(b['alias_entries'])
-            await _save_progress(ctx,uid,p)
             if b['alias_done']:
+                # The approval preview predates the alias quarantine. Re-scan
+                # from the beginning under the same approved policy, otherwise
+                # newly unblocked files in the preview page would be missed.
+                p.update(status='complete',cursor=None,done=False,items=[],pos=0,
+                         pending=False,scanned=0,applied=0,held=0)
+                await _save(ctx,uid,p)
                 # Only clear the blocklist after every approved edge is gone
                 # or no longer matches its preview. A crash leaves it fail-closed.
                 await cat.maintenance_state.delete_one({'_id':ACTIVE_KEY,'entries':b['alias_entries']})
                 cat.clear_cache()
+            else:
+                await _save_progress(ctx,uid,p)
         if notify and time.monotonic()-last_edit>=30:
             try: await notify(bulk_preview(p))
             except Exception: log.warning('Alias repair progress edit failed',exc_info=True)
@@ -944,7 +951,7 @@ async def command(ctx, uid, args, say, spawn, client=None):
         return await say(f'Verified year mappings: {len(VERIFIED):,}. No external requests are made by the bot. /repair bulk years or /repair all applies matching records after approval.')
     if mode=='aliases':
         rows,_,_,bad,affected=await alias_snapshot(ctx.series_catalog)
-        entries=quarantine_plan(rows,bad)
+        entries=await reviewed_quarantine_plan(ctx.series_catalog,rows,bad)
         reasons={}
         for reason in bad.values(): reasons[reason]=reasons.get(reason,0)+1
         lines=[f'<b>Alias integrity audit</b> · {len(rows):,} physical records',f'Unsafe paths: {len(bad):,} · quarantine candidates: {len(entries):,} · affected IDs: {len(affected):,}']

@@ -16,6 +16,7 @@ NEW_RULES = frozenset({'numbered_eng_sub','fanszz_double','thai_finale','episode
 # These are safe for moving numbering only in the precise layouts below.
 SKIP_RULES = NEW_RULES - {'contextual_promo','episode_title_family'}
 PATTERN = r'(?i)(?:^\d{1,4}[ ._-]+ENG[ ._-]*SUB|^\[\w+\]\s*E\d+\s+E\d+|@THLakorn|^Bob[ ._-]+Ross[ ._-]+|Class[ ._-]+of[ ._-]+the[ ._-]+Titans|Red[ ._-]+Shoe[ ._-]+Diaries|Ozark|Bandish[ ._-]+Bandits|Hamish[ ._-]+Macbeth|(?:My[ ._-]+Family|There[ ._-]+She[ ._-]+Goes)|English[ ._-]+subtitles[ ._-]+Advance|^Watch[ ._-]+Latest|^Weekly[ ._-]+Reliv|^Latest[ ._-]+|^Video[ ._-]+|Lordshiptv|drakor[._ ]id|\bS\d+E\d+[a-d](?=[ ._-])|\bS\d+E\d+(?:2160|1080|720|540|480|360)p|\b(?:Dragon[ ._-]+Ball[ ._-]+Z|Running[ ._-]+Man|Monster|Black[ ._-]+Bullet)[ ._-]+\d+|^YEMIN\d+|Itou[ ._-]+Junji|^@ADrama_Lovers[._ -]+EP\d+|\d+[ ._-]+of[ ._-]+\d+|^\[ΛV\]|^\[MV\]|^\w{1,20}[._ -]+hls[-_]\d+|^IMG[_-]\d+|^video[_-]\d{4}-\d{2}-\d{2}|^\[TH\]|\bE\d+\.?(?:END|FINALE)\b)'
+PATTERN += r'|^Toonworld4all[ ._-]+|^Tamil[ ._-]+Cartoons[ ._-]+Rare[ ._-]+|^Chutti[ ._-]+TV[ ._-]+|^@Irfan[ ._-]+Ali[ ._-]+786[ ._-]+|Netflix[ ._-]+seriesbu|@Fanszz(?:EX)?\s+CV|~\s*(?:CV|CheekY)\s*~'
 
 @dataclass(frozen=True)
 class Layout:
@@ -53,6 +54,16 @@ def parse_layout(name):
         if not t or len(t)>110 or not re.search(r'[^\W\d_]',t): return None
         if not eps or any(not 0<=e<=9999 for e in eps): return None
         return Layout(t,int(season),tuple(eps),rule,year=kw.pop('year',y),**kw)
+    # Exact reviewed export/uploader conventions; ordinary title words and
+    # abbreviations are never global promo tokens. Keep a unique live parent.
+    m=re.fullmatch(r'(?i)S(\d{1,2})[ ._-]*E(\d{1,4})[ ._-]+(.+?)[ ._-]+Netflix[ ._-]+seriesbu',s)
+    if m: return out(m[3],m[1],[int(m[2])],'contextual_promo',require_parent=True)
+    m=re.match(r'(?i)^(?:Toonworld4all|Tamil[ ._-]+Cartoons[ ._-]+Rare|Chutti[ ._-]+TV|@Irfan[ ._-]+Ali[ ._-]+786)[ ._-]+(.+?)[ ._-]+S(\d{1,2})[ ._-]*E(\d{1,4})(?=[ ._-]|$)',s)
+    if m and len(re.findall(r'(?i)S\d{1,2}[ ._-]*E\d{1,4}',s))==1 and not re.search(r'(?i)S\d{1,2}[ ._-]*E\d{1,4}[ ._-]*(?:[-–]\s*\d|E\d|to[ ._-]+\d)',s):
+        return out(m[1],m[2],[int(m[3])],'contextual_promo',require_parent=True)
+    m=re.fullmatch(r'(?i)\[(?:KR|CH|JP|TH|THL|CN|TW|YDF|VAR)\]\s*E(\d{1,4})[ ._-]+(.+?)\s+(?:@Fanszz(?:EX)?\s+(?:~\s*(?:CV|CheekY)\s*~|CV)|~\s*CheekY\s*~)',s)
+    if m and not re.search(r'(?i)(?:^E\d+\b|\b(?:END|FINALE|SPECIAL|PART)\b|\d{3,4}p|[xh]26[45])',m[2]):
+        return out(m[2],0,[int(m[1])],'contextual_promo',require_parent=True)
     # Initial list position can disagree with explicit episode marker.
     m=re.match(r'(?i)^\d{1,4}'+SEP+r'ENG[ ._-]*SUB'+SEP+r'(.+?)'+SEP+r'EP[ ._-]*0*(\d{1,4})(?=[ ._-]|$)',s)
     if m: return out(m[1],0,[int(m[2])],'numbered_eng_sub',subtitle=True)

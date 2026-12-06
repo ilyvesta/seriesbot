@@ -9,6 +9,7 @@ from normalize import normalize, core_key
 MAX_ALIASES = 12000
 MAX_HOPS = 32
 ACTIVE_KEY = "alias174-active"
+REVIEWED_DANGLING = "verified dangling alias"
 
 
 def identity(doc):
@@ -113,10 +114,47 @@ def quarantine_plan(rows,bad):
     entries={}
     for r in rows:
         source=str(r['_id'])
-        if source not in bad or bad[source]=='missing terminal identity': continue
+        if source not in bad or bad[source] in ('missing terminal identity',REVIEWED_DANGLING): continue
         entry={'id':source,'sid':str(r.get('sid') or ''),'updated':r.get('updated'),'reason':bad[source]}
         entries[(source,entry['sid'],str(entry['updated']))]=entry
     return [entries[k] for k in sorted(entries)]
+
+
+async def reviewed_dangling_safe(cat, edge, mapping):
+    """Only a specifically reviewed direct stale edge can be retired. Recheck
+    both live identities and the absence of the orphan across the federation.
+    No general policy change for missing-terminal aliases."""
+    a,b=mapping['source_sid'],mapping['target_sid']; orphan=edge['sid']
+    if mapping.get('stale_alias')!=edge or edge['id'] not in (a,b) or orphan in (a,b): return False
+    ids=[a,b,orphan]
+    shows=[d async for d in cat.shows.find({'_id':{'$in':ids}},{'title':1,'year':1,'manual_title':1})]
+    if len(shows)!=2 or {d['_id'] for d in shows}!={a,b}: return False
+    for d in shows:
+        role='source' if d['_id']==a else 'target'
+        if d.get('manual_title') or normalize(d.get('title'))!=normalize(mapping[role+'_title']) or d.get('year')!=mapping[role+'_year']: return False
+    aliases=[d async for d in cat.aliases.find({'_id':{'$in':ids}},{'sid':1,'updated':1})]
+    if any(d['_id']==orphan for d in aliases): return False
+    nonself=[d for d in aliases if d.get('sid')!=d['_id']]
+    if len(nonself)!=1 or any(sum(x['_id']==d['_id'] for x in aliases)!=1 for d in aliases): return False
+    d=nonself[0]
+    if {'id':d['_id'],'sid':d.get('sid'),'updated':d.get('updated')}!=edge: return False
+    if await cat.files.find_one({'sid':orphan},{'_id':1}): return False
+    if await cat.files.find_one({'sid':{'$in':[a,b]},'$or':[{'adopted':True},{'manual_title':True}]},{'_id':1}): return False
+    settings=await cat._db.settings.find_one({'_id':'main'},{'manual_title_overrides':1}) or {}
+    if any(k in (settings.get('manual_title_overrides') or {}) for k in (a,b)): return False
+    return True
+
+
+async def reviewed_quarantine_plan(cat, rows, bad):
+    """Add only manifest-reviewed, still-dangling exact edges to the normal plan."""
+    from identity175 import VERIFIED
+    entries=quarantine_plan(rows,bad)
+    for mapping in VERIFIED.values():
+        edge=mapping.get('stale_alias')
+        if not edge or bad.get(edge['id']) not in ('missing terminal identity',REVIEWED_DANGLING): continue
+        if await reviewed_dangling_safe(cat,edge,mapping):
+            entries.append({**edge,'reason':REVIEWED_DANGLING})
+    return sorted(entries,key=lambda e:(e['id'],e['sid'],str(e['updated'])))
 
 
 async def quarantine_one(cat, entry):
@@ -127,6 +165,11 @@ async def quarantine_one(cat, entry):
     filt={'_id':entry['id'],'sid':entry['sid'],'updated':entry['updated']}
     key='alias174:'+hashlib.sha256(json.dumps(entry,sort_keys=True).encode()).hexdigest()
     existing=await cat.maintenance_state.find_one({'_id':key})
+    if entry['reason']==REVIEWED_DANGLING and await cat.aliases.find_one(filt):
+        from identity175 import VERIFIED
+        edge={k:entry[k] for k in ('id','sid','updated')}
+        matches=[m for m in VERIFIED.values() if m.get('stale_alias')==edge]
+        if len(matches)!=1 or not await reviewed_dangling_safe(cat,edge,matches[0]): return False
     if not existing:
         # Preserve physical source records including any extra fields. The
         # database facade returns both shards' rows, not just the first.

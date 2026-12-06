@@ -4,7 +4,7 @@ No TMDB calls in the bot. A deployment-local, strictly validated manifest is
 produced/reviewed off-host. Ambiguous or unsupported evidence fails closed.
 """
 from __future__ import annotations
-import hashlib, json, logging, re
+import hashlib, json, logging, math, re
 from dataclasses import replace
 from pathlib import Path
 from normalize import normalize, core_key
@@ -37,6 +37,13 @@ def read_manifest(path=MANIFEST):
         if not isinstance(row.get('evidence'),str) or not 8<=len(row['evidence'])<=500: raise ValueError('Missing verification evidence')
         src,dst=sid(a,y),sid(b,z)
         if src in out or src==dst: raise ValueError('Duplicate or self identity mapping')
+        edge=row.get('stale_alias')
+        if edge is not None:
+            if (not isinstance(edge,dict) or set(edge)!={'id','sid','updated'} or
+                edge.get('id') not in (src,dst) or not isinstance(edge.get('sid'),str) or
+                not re.fullmatch(r'[a-f0-9]{12}',edge['sid']) or edge['sid'] in (src,dst) or
+                type(edge.get('updated')) not in (int,float) or not math.isfinite(edge['updated'])):
+                raise ValueError('Invalid reviewed stale alias')
         out[src]={**row,'source_sid':src,'target_sid':dst}
     if any(r['target_sid'] in out for r in out.values()): raise ValueError('Chained/circular verified mappings are not allowed')
     return out
