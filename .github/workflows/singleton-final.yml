@@ -1,0 +1,45 @@
+name: Singleton repair readiness (read only)
+on:
+  push:
+    branches: [audit-v176]
+    paths: [tools/singleton_final.py, .github/workflows/singleton-final.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: singleton-investigation
+          run-id: 48014510928
+          github-token: ${{ github.token }}
+          path: prior
+      - uses: actions/download-artifact@v4
+        with:
+          name: singleton-stage2-evidence
+          run-id: 48123333860
+          github-token: ${{ github.token }}
+          path: stage2
+      - run: pip install 'pymongo>=4.13,<5'
+      - run: python -m py_compile tools/singleton_final.py
+      - run: python tools/singleton_final.py
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+          TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: singleton-final-review
+          path: singleton-final/
+          if-no-files-found: warn
