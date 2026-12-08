@@ -89,16 +89,24 @@ def pager(page: int, pages: int, prefix: str) -> list[Btn]:
     return row
 
 
-def home_screen(s: dict, name: str, films: int) -> tuple[str, Rows]:
+def home_screen(s: dict, name: str, films: int, files: int | None = None, username: str = "") -> tuple[str, Rows]:
     ad=s.get("autodelete_min",0)
     text = fill(s.get("welcome") or DEFAULT_WELCOME, name=escape(name or "there"), mins=ad or "never",
                 ttl=f"{ad} minutes" if ad else "never", films=f"{films:,}", series=f"{films:,}")
-    rows: Rows = [[Btn("Discover", "dc"), Btn("How it works", "nav:help"), Btn("About", "nav:about")],
-                  [Btn("My list", "ml")],
+    if not s.get("welcome"):
+        text=f"<b>Welcome to SeriesBot, {escape(name or 'there')}.</b>\n\nDiscover, search and follow your favourite series.\n<b>{films:,} series</b>"+(f" · <b>{files:,} indexed files</b>" if files is not None else "")+"\n\nSend a title, season, episode or episode range. Files are delivered privately."
+    rows: Rows = [[Btn("🔍 Search series", "ss:searchprompt")],
+                  [Btn("🔥 Trending", "ss:discover:popular"), Btn("🆕 Recently added", "ss:discover:new")],
+                  [Btn("🎲 Surprise me", "ss:surprise"),Btn("🔖 Watchlist", "ml")],
+                  [Btn("🕒 Recent activity","ss:discover:activity"),Btn("⚙️ Preferences","ss:prefs:menu")],
+                  [Btn("Discover","dc"),Btn("How it works","nav:help"),Btn("About","nav:about")],
                   [Btn("💛 Support / Donate", "nav:donate"), Btn("🌟 Supporters Wall", "dn:wall")]]
     film_bot = (s.get("film_bot") or "EricRohmerBot").lstrip("@")
     if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{4,31}", film_bot):
-        rows.append([Btn("Looking for a film?", url=f"https://t.me/{film_bot}")])
+        rows.append([Btn("🎬 Switch to FilmBot", url=f"https://t.me/{film_bot}")])
+    username=username.lstrip("@")
+    if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{4,31}",username):
+        rows.append([Btn("➕ Add me to your group",url=f"https://t.me/{username}?startgroup=true")])
     links = [Btn(label, url=url) for label, url in s.get("links", [])]
     for i in range(0, len(links), 2):
         rows.append(links[i:i + 2])

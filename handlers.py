@@ -1165,10 +1165,10 @@ async def on_text(ctx: Ctx, client, m) -> None:
 async def send_home(ctx: Ctx, m) -> None:
     s = await ctx.settings()
     if getattr(ctx, "series_catalog", None) is not None and ctx.ready:
-        count=(await ctx.series_catalog.counts()).get("shows",0)
+        totals=await ctx.series_catalog.counts(); count=totals.get("shows",0); files=totals.get("files",0)
     else:
-        count=len(ctx.index) if ctx.ready else 0
-    text, rows = ui.home_screen(s, getattr(m.from_user, "first_name", "") or "", count)
+        count=len(ctx.index) if ctx.ready else 0; files=None
+    text, rows = ui.home_screen(s, getattr(m.from_user, "first_name", "") or "", count, files, ctx.bot_username)
     if await ctx.is_supporter(m.from_user.id):
         rows.append([Btn("⭐ Custom requests", "customreq:start")])
     p_imgs = s.get("page_images") or {}
@@ -1406,6 +1406,8 @@ async def on_cb(ctx: Ctx, client, cb) -> None:
         await cb.answer()
         return
     if head == "ml" and getattr(ctx, "series_catalog", None) is not None:
+        if msg.chat.type in GROUPS:
+            await cb.answer("Open SeriesBot privately to view your watchlist.",show_alert=True);return
         import series_handlers
         s = await ctx.settings()
         p_imgs = s.get("page_images") or {}
@@ -1461,9 +1463,8 @@ async def on_cb(ctx: Ctx, client, cb) -> None:
                 return
             t, rows = ui.survey_screen(0)
         else:
-            count = ((await ctx.series_catalog.counts()).get("shows", 0)
-                     if getattr(ctx, "series_catalog", None) is not None else len(ctx.index))
-            t, rows = ui.home_screen(s, cb.from_user.first_name or "", count)
+            totals=await ctx.series_catalog.counts() if getattr(ctx,"series_catalog",None) is not None else {"shows":len(ctx.index)}
+            t, rows = ui.home_screen(s, cb.from_user.first_name or "", totals.get("shows",0),totals.get("files"),ctx.bot_username)
             if msg.chat.type == ChatType.PRIVATE and await ctx.is_supporter(uid):
                 rows.append([Btn("⭐ Custom requests", "customreq:start")])
             img = p_imgs.get("welcome") or s.get("image")

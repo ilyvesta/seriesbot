@@ -147,6 +147,14 @@ async def search(ctx, client, show, uid: int, query: str, group: bool=False):
     if not catalog:
         await show("The series catalogue is still starting. Please try again shortly.")
         return
+    from episode_queries import parse_selection
+    try: selection=parse_selection(query)
+    except ValueError as exc:
+        await show(_e(str(exc))+". Use Title S01E03-E07 (up to 100 episodes).")
+        return
+    if selection:
+        await selection_search(ctx,show,uid,selection,group)
+        return
     clean_query, target_season, target_episode = _parse_search_target(query)
     search_query = clean_query or query
     ctx.stats.add("s")
@@ -219,6 +227,70 @@ async def search(ctx, client, show, uid: int, query: str, group: bool=False):
         all_rows=candidates if total<=len(candidates) else await catalog.search_shows(search_query,min(total,300),0)
         snapshot=[{"_id":str(d.get("_id",d.get("sid"))),"title":d.get("title","Series"),"year":d.get("year"),"count":int(d.get("count",0))} for d in all_rows]
         ctx.series_sessions[(sent.chat.id,sent.id)]={"origin":"results","owner":uid,"group":bool(group),"query":search_query[:100],"page":0,"target_season":target_season,"target_episode":target_episode,"rows":snapshot,"total":total,"until":now+1800}
+        ctx.watch(sent.chat.id,sent.id,await _result_ttl(ctx,group))
+
+async def selection_screen(ctx,sid,season,episodes,page=0,back_results=False):
+    from episode_queries import compact
+    files=await _show_files(ctx,sid,season)
+    wanted=set(episodes)
+    videos=[f for f in files if f.kind=="episode" and not f.special and (f.ext or "").lower() not in SUB_EXTS and wanted.intersection(f.episodes)]
+    videos.sort(key=_index_order,reverse=True)
+    videos.sort(key=lambda f:min(wanted.intersection(f.episodes)))
+    present={e for f in videos for e in f.episodes if e in wanted}
+    missing=wanted-present
+    pages=max(1,(len(videos)+_PAGE_SIZE-1)//_PAGE_SIZE)
+    page=max(0,min(page,pages-1))
+    d=await ctx.series_catalog.get_show(sid)
+    title=d.get("title","Series") if d else "Series"
+    label=compact(episodes)
+    text=f"<b>{_e(title)} · S{season:02d}</b>\nRequested: {_e(label[:180])}\n{len(present)}/{len(wanted)} episodes · {len(videos)} file versions"
+    if missing:text+="\nNot indexed: "+_e(compact(missing)[:180])
+    if pages>1:text+=f"\nPage {page+1}/{pages}"
+    rows=[[Btn(f"{_epcode(f)} · {_file_label(f)}"[:60],f"ss:file:{f.uid}")] for f in videos[page*_PAGE_SIZE:(page+1)*_PAGE_SIZE]]
+    nav=[]
+    if page:nav.append(Btn("‹ Previous",f"ss:selpage:{page-1}"))
+    if page+1<pages:nav.append(Btn("Next ›",f"ss:selpage:{page+1}"))
+    if nav:rows.append(nav)
+    if back_results:rows.append([Btn("‹ Back to results","ss:selback")])
+    rows.append([Btn("‹ All seasons",f"ss:show:{sid}"),Btn("Close","ss:close")])
+    return text,rows
+
+def selection_choices(state):
+    from episode_queries import compact
+    all_rows=state["choices"];page=state.get("page",0)
+    pages=max(1,(len(all_rows)+9)//10);page=max(0,min(page,pages-1));state["page"]=page
+    rows=[]
+    for d in all_rows[page*10:(page+1)*10]:
+        label=d["title"]+(f" ({d['year']})" if d.get("year") else "")+f" · {d['count']} files"
+        rows.append([Btn(label[:60],f"ss:selchoose:{d['_id']}")])
+    nav=[]
+    if page:nav.append(Btn("‹ Previous",f"ss:selchoices:{page-1}"))
+    if page+1<pages:nav.append(Btn("Next ›",f"ss:selchoices:{page+1}"))
+    if nav:rows.append(nav)
+    rows.append([Btn("Close","ss:close")])
+    return f"<b>Choose a series</b> · S{state['season']:02d}{_e(compact(state['episodes'])[:160])}\nPage {page+1}/{pages}",rows
+
+async def selection_search(ctx,show,uid,selection,group=False):
+    title,season,episodes,year=selection;cat=ctx.series_catalog
+    ctx.stats.add("s")
+    try:await cat.bump_user_stat(uid,"searches")
+    except Exception:pass
+    rows=await cat.search_shows(title,300,0)
+    if year is not None:rows=[d for d in rows if d.get("year")==year]
+    if not rows:
+        if group and (await ctx.settings()).get("group_silent_miss",True):return
+        await show(f"No series found for <b>{_e(title)}</b>." ,[[Btn("Close","ss:close")]])
+        return
+    state={"origin":"selection","owner":uid,"group":bool(group),"until":time.monotonic()+1800,"season":season,"episodes":list(episodes),"choices":[{"_id":d["_id"],"title":d["title"],"year":d.get("year"),"count":int(d.get("count",0))} for d in rows],"page":0}
+    if len(rows)==1:
+        state["sid"]=rows[0]["_id"]
+        t,r=await selection_screen(ctx,state["sid"],season,episodes)
+    else:t,r=selection_choices(state)
+    sent=await show(t,r)
+    if sent:
+        now=time.monotonic();ctx.series_sessions={k:v for k,v in ctx.series_sessions.items() if v.get("until",0)>now}
+        if len(ctx.series_sessions)>=400:ctx.series_sessions.pop(next(iter(ctx.series_sessions)),None)
+        ctx.series_sessions[(sent.chat.id,sent.id)]=state
         ctx.watch(sent.chat.id,sent.id,await _result_ttl(ctx,group))
 
 async def _show_files(ctx,sid,season=None):
@@ -768,6 +840,14 @@ async def discover_screen(ctx,which,uid):
             d=await ctx.series_catalog.get_show(sid)
             if d: rows.append(d)
         title=curated[0]["name"] if curated else (settings.get("series_picks_name") or "Editor picks")
+    elif which=="activity":
+        progress=[d async for d in ctx.series_catalog.progress.find({"uid":int(uid)}).sort("updated",-1).limit(15)]
+        buttons=[]
+        for p in progress:
+            d=await ctx.series_catalog.get_show(p["sid"])
+            if d:buttons.append([Btn(f"{d['title']} · S{p['season']:02d}E{p['episode']:02d}"[:60],f"ss:jumpep:{d['_id']}:{p['season']}:{p['episode']}")])
+        buttons.append([Btn("‹ Home","nav:home")])
+        return "<b>Recent activity</b>\n"+("Recently delivered episodes." if progress else "No recent episode deliveries yet."),buttons
     elif which=="mylist":
         sids=await ctx.series_catalog.watchlist(uid); rows=[]
         for sid in sids[:30]:
@@ -884,6 +964,7 @@ async def deliver_file(ctx, client, chat_id: int, f, quiet=False):
 
 _GROUP_NAV_HEADS = {
     "results", "show", "shows", "season", "res", "respage", "goto", "range", "continue",
+    "selchoose", "selpage", "selchoices", "selback", "prefs",
     "ep", "jumpep", "jump", "packs", "specials", "subs", "subspage", "movies",
     "missing", "missall", "backshow", "backresults", "back", "save",
     "reqshow", "reqseason", "reqep", "discover", "surprise",
@@ -956,6 +1037,21 @@ async def callback(ctx,client,cb,head,arg):
             return True
         if head=="close":
             await msg.delete(); await cb.answer(); return True
+        if head in ("selchoose","selpage","selchoices","selback"):
+            st=state_cur
+            if not st or st.get("origin")!="selection" or st.get("until",0)<time.monotonic() or st.get("owner")!=uid:
+                await cb.answer("Those results expired or belong to another user. Search again.",show_alert=True);return True
+            if head in ("selchoices","selback"):
+                if head=="selchoices":st["page"]=int(arg)
+                t,r=selection_choices(st)
+            else:
+                if head=="selchoose":
+                    if arg not in {d["_id"] for d in st["choices"]}:await cb.answer("Invalid selection.",show_alert=True);return True
+                    st["sid"]=arg
+                if not st.get("sid"):await cb.answer("Choose a series first.",show_alert=True);return True
+                page=int(arg) if head=="selpage" else 0
+                t,r=await selection_screen(ctx,st["sid"],st["season"],st["episodes"],page,back_results=len(st["choices"])>1)
+            await edit(t,r);await cb.answer();return True
         if head=="results":
             key=(msg.chat.id,msg.id); state=ctx.series_sessions.get(key)
             if not state or state.get("until",0)<time.monotonic():
@@ -1001,7 +1097,22 @@ async def callback(ctx,client,cb,head,arg):
                 getattr(ctx,"pending_targeted_reparse",{}).pop(uid,None)
                 await edit_of(msg)("Targeted reparse cancelled. Nothing was changed.",None); await cb.answer()
             return True
+        if head=="searchprompt":
+            await edit("<b>Search series</b>\nSend a series title, e.g. The Institute S02E03-E07.",[[Btn("‹ Home","nav:home")]])
+            await cb.answer();return True
+        if head=="prefs":
+            if is_group_msg:await cb.answer("Open SeriesBot privately to change preferences.",show_alert=True);return True
+            cat=ctx.series_catalog
+            prefs=await cat.user_stats_col.find_one({"uid":int(uid)},{"metadata_hidden":1}) or {}
+            hidden=bool(prefs.get("metadata_hidden"))
+            if arg=="toggle":
+                hidden=not hidden
+                await cat.user_stats_col.update_one({"uid":int(uid)},{"$set":{"metadata_hidden":hidden}},upsert=True)
+            await edit("<b>Preferences</b>\nSeries information: "+("Hidden" if hidden else "Shown")+"\nFile delivery and existing quality navigation are unchanged.",[[Btn("Show series information" if hidden else "Hide series information","ss:prefs:toggle")],[Btn("‹ Home","nav:home")]])
+            await cb.answer();return True
         if head=="discover":
+            if arg in ("mylist","activity") and is_group_msg:
+                await cb.answer("Open SeriesBot privately for personal activity.",show_alert=True);return True
             settings=await ctx.settings()
             p_imgs=settings.get("page_images") or {}
             if arg=="menu":
@@ -1019,7 +1130,8 @@ async def callback(ctx,client,cb,head,arg):
             import random
             settings=await ctx.settings()
             sids=list(_all_curated_sids(settings)) or list(settings.get("series_picks",[]))
-            if not sids: await cb.answer("No editor picks have been configured yet.",show_alert=True); return True
+            if not sids: sids=[d["_id"] for d in await ctx.series_catalog.popular_shows(100)]
+            if not sids: await cb.answer("No series available yet.",show_alert=True); return True
             sid=random.choice(sids); t,r=await show_screen(ctx,sid,uid=uid,back_discover="menu",group=is_group_msg); await edit(t,r); await cb.answer(); return True
         if head=="curated":
             if not ctx.is_admin(uid): await cb.answer("Admins only.",show_alert=True); return True
@@ -3710,30 +3822,8 @@ async def digest_shows_search_screen(ctx, query: str) -> tuple[str, list]:
 
 
 def digest_search_suffix(summary: str) -> str:
-    """Use S06E05 for one episode, S06 for multiple episodes or a pack.
-    Use a bare title for unsearchable dated/pack summaries; never invent a season.
-    """
-    bits=[]
-    for part in str(summary or "").split(" · "):
-        m=re.fullmatch(r"(S\d+|\d{4}|Eps): (.+)",part)
-        if m:
-            season,eps=m.groups()
-            single=re.fullmatch(r"E\d+",eps)
-            if season=="Eps": value=eps if single else "Episodes"
-            elif season.isdigit(): value=season + (" " + eps if single else "")
-            else: value=season + (eps if single else "")
-            bits.append(value)
-        elif re.fullmatch(r"S\d+ Pack",part): bits.append(part.split()[0])
-        elif part=="Series Pack": bits.append("Series Pack")
-        elif part: bits.append(part)
-    # A pack and episode in the same season collapse to the season label.
-    unique=list(dict.fromkeys(bits))
-    unique=[x for x in unique if not (re.fullmatch(r"S\d+E\d+",x) and x.split("E")[0] in unique)]
-    numbered=[x for x in unique if re.fullmatch(r"S\d+(?:E\d+)?",x)]
-    if numbered:
-        return max(numbered,key=lambda x:int(re.match(r"S(\d+)",x).group(1)))
-    absolute=[x for x in unique if re.fullmatch(r"E\d{1,4}",x)]
-    return absolute[0] if len(unique)==1 and len(absolute)==1 else ""
+    from episode_queries import digest_suffix
+    return digest_suffix(summary)
 
 
 def digest_search_label(item: dict, max_title: int = 110) -> str:
