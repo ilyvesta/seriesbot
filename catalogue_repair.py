@@ -51,7 +51,9 @@ PATTERNS = {
     'prefixes': r'^(?:is\s+@ADrama_Lovers|\d{10}[._ -]|@ADrama_Lovers[._ -]|\d{1,3}[._ -]|(?:19|20)\d{2}[._-]\d{2}[._-]\d{2})',
     'episode-titles': r'^\s*(?:S\d{1,2}[ ._-]*E\d{1,4}|\d{1,2}x\d{1,4}|E(?:P(?:ISODE)?)?[ ._-]*\d{1,4})',
 }
-HELP = '''<b>Catalogue repair (v17.5)</b>
+HELP = '''<b>Catalogue repair (v17.6)</b>
+/repair fragments — preview frozen number-preserving corrections
+/repair fragments status · review PAGE · apply TOKEN · resume · discard
 /repair all — quarantine unsafe aliases then repair known patterns and affected shows
 /repair aliases — read-only alias integrity summary
 /repair all deep — one approval for a complete file identity scan
@@ -942,9 +944,16 @@ async def command(ctx, uid, args, say, spawn, client=None):
     if not getattr(ctx,'series_catalog',None): return await say('Series catalogue is not connected.')
     if not args: return await say(HELP)
     mode=args[0].lower(); arg=' '.join(args[1:]).strip()
+    if mode=='fragments':
+        from fragment_repair import command as fragments
+        return await fragments(ctx,uid,arg,say,spawn)
     if mode=='stop':
         if ctx.maintenance=='repair': ctx.maintenance_stop.set(); return await say('Stop requested; current item will finish.')
         return await say('No repair running.')
+    from fragment_repair import STATE as FRAGMENT_STATE
+    fragment=await ctx.series_catalog.maintenance_state.find_one({'_id':FRAGMENT_STATE})
+    if fragment and fragment.get('status') in ('preview','applying') and mode not in ('history','aliases','identitymap'):
+        return await say('Fragment plan active. Use /repair fragments status, apply, resume or discard.')
     if mode=='history': return await say(await history_report(ctx,uid))
     if mode=='identitymap':
         from identity175 import VERIFIED

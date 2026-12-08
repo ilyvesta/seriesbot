@@ -1,0 +1,32 @@
+name: Prepare and test v17.6 fragment registry
+on:
+  push:
+    branches: [v17.6]
+    paths: [fragment_repair.py, catalogue_repair.py, tools/build_fragment_registry.py, test_fragment_repair.py, .github/workflows/fragment-release.yml]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: consolidated-series-repair-review
+          run-id: 48143136734
+          github-token: ${{ github.token }}
+          path: review
+      - run: pip install -r requirements.txt
+      - run: PYTHONPATH=. python tools/build_fragment_registry.py
+      - run: python -m compileall -q . && python -m unittest -v test_fragment_repair
+      - name: Commit verified registry to release branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add fragment-repairs.json
+          if ! git diff --cached --quiet; then git commit -m "Bundle 720 frozen verified fragment repair candidates"; git push origin HEAD:v17.6; fi
