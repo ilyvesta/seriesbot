@@ -1,0 +1,28 @@
+name: Series layout impact audit (read only)
+on:
+  push:
+    branches: [audit-v176]
+    paths: [tools/layout_impact_audit.py, .github/workflows/layout-impact-audit.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install 'pymongo>=4.13,<5'
+      - run: python tools/layout_impact_audit.py
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: series-layout-impact-audit
+          path: series-layout-audit.json
