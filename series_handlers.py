@@ -242,11 +242,13 @@ async def selection_screen(ctx,sid,season,episodes,page=0,back_results=False):
     page=max(0,min(page,pages-1))
     d=await ctx.series_catalog.get_show(sid)
     title=d.get("title","Series") if d else "Series"
-    label=compact(episodes)
-    text=f"<b>{_e(title)} · S{season:02d}</b>\nRequested: {_e(label[:180])}\n{len(present)}/{len(wanted)} episodes · {len(videos)} file versions"
-    if missing:text+="\nNot indexed: "+_e(compact(missing)[:180])
+    label=compact(episodes); label=label if len(label)<=180 else f"{len(wanted)} selected episodes"
+    text=f"<b>{_e(title)} · S{season:02d}</b>\nRequested: {_e(label)}\n{len(present)}/{len(wanted)} episodes · {len(videos)} file versions"
+    if missing:
+        missing_label=compact(missing)
+        text+="\nNot indexed: "+_e(missing_label if len(missing_label)<=180 else f"{len(missing)} requested episodes")
     if pages>1:text+=f"\nPage {page+1}/{pages}"
-    rows=[[Btn(f"{_epcode(f)} · {_file_label(f)}"[:60],f"ss:file:{f.uid}")] for f in videos[page*_PAGE_SIZE:(page+1)*_PAGE_SIZE]]
+    rows=[[Btn(f"{compact(f.episodes)} · {_file_label(f)}"[:60],f"ss:file:{f.uid}")] for f in videos[page*_PAGE_SIZE:(page+1)*_PAGE_SIZE]]
     nav=[]
     if page:nav.append(Btn("‹ Previous",f"ss:selpage:{page-1}"))
     if page+1<pages:nav.append(Btn("Next ›",f"ss:selpage:{page+1}"))
@@ -3724,7 +3726,8 @@ def summarize_show_updates(records: list) -> str:
     if specials:
         bits.append(f"{specials} special{'s' if specials != 1 else ''}")
     summary = " · ".join(bits) if bits else f"{len(records)} new file{'s' if len(records) != 1 else ''}"
-    return summary[:160]
+    from episode_queries import bounded_summary
+    return bounded_summary(bits) if bits else summary
 
 
 def parse_web_selection(arg):
@@ -4025,7 +4028,8 @@ def digest_summary(records: list, latest_season: int, prev_max_ep: int | None) -
     if dated:
         u = sorted(set(dated))
         bits.append(", ".join(u[:3]) + (f" (+{len(u) - 3})" if len(u) > 3 else ""))
-    return (" · ".join(bits))[:160] if bits else None
+    from episode_queries import bounded_summary
+    return bounded_summary(bits) if bits else None
 
 
 async def build_digest_entry(ctx, sid: str, show_doc: dict | None, since: float, until: float) -> dict | None:
@@ -4127,11 +4131,10 @@ def format_digest_post(entries: list[dict], bot_username: str, footer: str, grou
             return f'{text}\n\n<a href="{html.escape(glink, quote=True)}"><b>{html.escape(f)}</b></a>'
         return f"{text}\n\n{html.escape(f)}"
 
-    for limit in (110,80,50,30,15):
-        text=render(limit)
-        # Telegram counts displayed characters, not the HTML source.
-        if len(text)<=4000 or len(html.unescape(re.sub(r"<[^>]*>","",text)))<=4000:
-            return text
+    # A truncated title is no longer a reliable copy-to-search query.
+    # Ask the admin to reduce the digest size rather than silently shorten it.
+    text=render(max([110]+[len(str(item.get("title") or "Series")) for item in entries]))
+    if len(html.unescape(re.sub(r"<[^>]*>","",text)))<=4000:return text
     raise ValueError("Digest exceeds Telegram message size; reduce the number of shows.")
 
 

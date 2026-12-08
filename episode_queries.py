@@ -38,6 +38,19 @@ def parse_selection(query):
         year=int(y[1]);title=title[:y.start()].strip()
     if not title:raise ValueError("Include a series title")
     return title,int(m[1]),expand("E"+m[2]+tail),year
+def bounded_summary(bits,limit=160):
+    """Never truncate an episode number/range into a different valid number."""
+    parts=[]
+    for bit in bits:
+        if len(bit)>limit:
+            m=re.match(r"^(S\d{1,2}|Eps|\d{4}):",bit)
+            bit=(m[1]+": Multiple episodes") if m else "Multiple updates"
+        parts.append(bit)
+    # Keep the latest complete parts; omitted detail must not imply missing
+    # episodes. Numbered summaries can fall back to season-only safely.
+    while len(" · ".join(parts))>limit and len(parts)>1:parts.pop(0)
+    return " · ".join(parts)
+
 def digest_suffix(summary):
     """Only emit precise, parseable selections. A complete pack wins."""
     options={}

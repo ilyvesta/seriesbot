@@ -1146,7 +1146,14 @@ async def on_text(ctx: Ctx, client, m) -> None:
             return
         max_len = s.get("group_max_len", 60)
         if not 3 <= len(text) <= max_len or len(text.split()) > 8:
-            return
+            # The explicit episode suffix must not make an otherwise allowed
+            # title exceed the ordinary group search limit. Other messages
+            # keep exactly the existing spam/forward/link restrictions.
+            if len(text)>180:return
+            from episode_queries import parse_selection
+            try: selected=parse_selection(text)
+            except ValueError:return
+            if not selected or not 3<=len(selected[0])<=max_len or len(selected[0].split())>8:return
         if s.get("group_mention_only", False):
             me = getattr(client, "me", None)
             bot_user = (me.username if me else ctx.bot_username) or ""
