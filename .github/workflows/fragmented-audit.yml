@@ -1,0 +1,51 @@
+name: Fragmented series identities 1–5 files (read only)
+on:
+  push:
+    branches: [audit-v176]
+    paths: [tools/fragmented_audit.py, .github/workflows/fragmented-audit.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: singleton-investigation
+          run-id: 48014510928
+          github-token: ${{ github.token }}
+          path: prior
+      - uses: actions/download-artifact@v4
+        with:
+          name: singleton-stage2-evidence
+          run-id: 48123333860
+          github-token: ${{ github.token }}
+          path: stage2
+      - uses: actions/download-artifact@v4
+        with:
+          name: singleton-final-review
+          run-id: 48127140029
+          github-token: ${{ github.token }}
+          path: final
+      - run: pip install 'pymongo>=4.13,<5'
+      - run: python -m py_compile tools/fragmented_audit.py
+      - run: python tools/fragmented_audit.py
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+          TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fragmented-identity-evidence
+          path: fragmented-audit/
+          if-no-files-found: warn
