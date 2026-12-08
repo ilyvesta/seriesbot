@@ -48,7 +48,7 @@ async def refs(cat,s):
 async def guard(ctx,g,pending=False):
     cat=ctx.series_catalog;s=g["source_sid"];rr=g["rows"];ts={r["after_fields"]["sid"] for r in rr}
     if await cat.maintenance_state.find_one({"_id":ACTIVE_KEY}):return "active alias quarantine",None
-    cfg=await ctx.settings();manual=await cat.manual_title_map();manual.update(cfg.get("manual_title_overrides") or {})
+    cfg=await ctx.settings();manual=cfg.get("manual_title_overrides") or {}
     if any(x in manual for x in {s,*ts}):return "manual protection",None
     edges,_,redirects,bad,_=await snapshot(cat,{s,*ts})
     if any(x in bad or redirects.get(x,x)!=x for x in {s,*ts}):return "unsafe alias",None
@@ -70,6 +70,8 @@ async def guard(ctx,g,pending=False):
         if not target or target.get("manual_title") or target.get("title")!=a["show"] or target.get("year")!=a["year"] or target.get("count",0)<2:return "destination changed or protected",None
         if d==b:remaining.append(r)
         elif not pending or d!=after_doc(r):return "file snapshot changed",None
+    for t in ts:
+        if await cat.files.count_documents({"sid":t})<2:return "destination actual count too low",None
     if source:
         if source.get("manual_title") or source.get("title")!=rr[0]["before"]["show"] or source.get("year")!=rr[0]["before"].get("year"):return "source changed or protected",None
         if not pending and source.get("count")!=len(rr):return "source stored count changed",None
@@ -85,14 +87,16 @@ async def preview(ctx):
     accepted=[];held=defaultdict(int)
     for g in groups:
         if ctx.maintenance_stop.is_set():raise ValueError("Preview stopped; no catalogue changes.")
-        reason,_=await guard(ctx,g)
+        async with cat._catalogue_write("fragments.preview.group"):
+            reason,_=await guard(ctx,g)
         if reason:held[reason]+=len(g["rows"])
         else:accepted.append(g["source_sid"])
     async with cat._catalogue_write("fragments.preview.save"):
         old=await cat.maintenance_state.find_one({"_id":STATE})
         if old and old["status"] in ("applying","preview"):raise ValueError("Another fragment plan exists.")
         p={"_id":STATE,"token":secrets.token_hex(8),"status":"preview","registry":fp,"groups":accepted,"pos":0,"pending":False,"applied":0,"held":0,"preview_held":dict(held),"planned":sum(len(g["rows"]) for g in groups if g["source_sid"] in set(accepted))}
-        await cat.maintenance_state.replace_one({"_id":STATE},p,upsert=True)
+        await cat.maintenance_state.update_one({"_id":STATE},{"$set":{k:v for k,v in p.items() if k!="_id"}},upsert=True)
+        if await cat.maintenance_state.find_one({"_id":STATE})!=p:raise RuntimeError("Preview persistence failed")
     return p
 async def apply(ctx,token=None,resume=False):
     cat=ctx.series_catalog;groups,fp=load_registry();by={g["source_sid"]:g for g in groups}
@@ -122,6 +126,8 @@ async def apply(ctx,token=None,resume=False):
                 archived=await cat.maintenance_state.find_one({"_id":jid})
                 if not archived or archived.get("group")!=g or archived.get("registry")!=fp:raise RuntimeError("Journal verification failed")
                 await cat.maintenance_state.update_one({"_id":STATE},{"$set":{"pending":True}})
+                saved=await cat.maintenance_state.find_one({"_id":STATE})
+                if not saved or not saved.get("pending") or saved.get("token")!=p["token"] or saved.get("pos")!=p["pos"]:raise RuntimeError("Pending checkpoint not verified")
             else:
                 archived=await cat.maintenance_state.find_one({"_id":jid})
                 if not archived or archived.get("group")!=g or archived.get("registry")!=fp:raise RuntimeError("Pending journal missing or changed")
@@ -136,6 +142,10 @@ async def apply(ctx,token=None,resume=False):
             if await cat.files.count_documents({"sid":s}):raise RuntimeError("Source did not empty; journal retained")
             targets={r["after_fields"]["sid"] for r in g["rows"]}
             await cat.refresh_show_counts(targets)
+            for t in targets:
+                n=await cat.files.count_documents({"sid":t})
+                target=await cat.shows.find_one({"_id":t})
+                if not target or target.get("count")!=n:raise RuntimeError("Destination recount not verified")
             # Never redirect an episode-title identity or alter user state.
             if await refs(cat,s):raise RuntimeError("New user reference; interrupted group retained")
             await cat.refresh_show_counts([s])
