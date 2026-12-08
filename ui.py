@@ -95,8 +95,10 @@ def home_screen(s: dict, name: str, films: int, files: int | None = None, userna
                 ttl=f"{ad} minutes" if ad else "never", films=f"{films:,}", series=f"{films:,}")
     if not s.get("welcome"):
         text=f"<b>Welcome to SeriesBot, {escape(name or 'there')}.</b>\n\nDiscover, search and follow your favourite series.\n<b>{films:,} series</b>"+(f" · <b>{files:,} indexed files</b>" if files is not None else "")+"\n\nSend a title, season, episode or episode range. Files are delivered privately."
+    if s.get("welcome") and "{series}" not in s["welcome"] and "{films}" not in s["welcome"] and len(text)<700:
+        text+=f"\n\n<b>{films:,} series</b>"+(f" · <b>{files:,} indexed files</b>" if files is not None else "")
     rows: Rows = [[Btn("🔍 Search series", "ss:searchprompt")],
-                  [Btn("🔥 Trending", "ss:discover:popular"), Btn("🆕 Recently added", "ss:discover:new")],
+                  [Btn("🔥 Trending", "ss:discover:trending"), Btn("🆕 Recently added", "ss:discover:new")],
                   [Btn("🎲 Surprise me", "ss:surprise"),Btn("🔖 Watchlist", "ml")],
                   [Btn("🕒 Recent activity","ss:discover:activity"),Btn("⚙️ Preferences","ss:prefs:menu")],
                   [Btn("Discover","dc"),Btn("How it works","nav:help"),Btn("About","nav:about")],

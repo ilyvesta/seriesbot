@@ -1,0 +1,71 @@
+"""Immutable, offline verified series metadata. Never changes catalogue IDs.
+The seed is bounded and validated; no TMDB API credentials needed in production."""
+from pathlib import Path
+from functools import lru_cache
+import json,re,logging,html
+from normalize import normalize
+from ui import Btn
+log=logging.getLogger(__name__)
+PATH=Path(__file__).with_name("series-metadata.json")
+def load(path=PATH):
+    if not path.exists():return {}
+    if path.stat().st_size>8_000_000:raise ValueError("Metadata seed too large")
+    obj=json.loads(path.read_text(encoding="utf-8"))
+    if obj.get("schema")!=1 or not isinstance(obj.get("entries"),dict) or len(obj["entries"])>4000:raise ValueError("Invalid metadata seed")
+    entries=obj["entries"];out={};seen=set()
+    for sid,r in entries.items():
+        if not re.fullmatch(r"[a-f0-9]{12}",sid) or not isinstance(r,dict):raise ValueError("Invalid metadata identity")
+        if not isinstance(r.get("title"),str) or type(r.get("tmdb")) is not int or r["tmdb"]<=0 or r["tmdb"] in seen:raise ValueError("Invalid or repeated TMDB ID")
+        if r.get("year") is not None and type(r["year"]) is not int:raise ValueError("Invalid year")
+        if type(r.get("premiere_year")) is not int or not 1888<=r["premiere_year"]<=2100:raise ValueError("Invalid premiere")
+        if not re.fullmatch(r"/[A-Za-z0-9_-]+\.(?:jpg|png|webp)",r.get("poster") or ""):raise ValueError("Invalid poster")
+        if not isinstance(r.get("overview"),str) or len(r["overview"])>600:raise ValueError("Invalid overview")
+        seen.add(r["tmdb"]);out[sid]=r
+    return out
+@lru_cache(maxsize=1)
+def registry():
+    try:return load()
+    except (ValueError,OSError,TypeError) as e:
+        log.error("Series metadata disabled: %s",e);return {}
+def match(doc):
+    if not doc:return None
+    r=registry().get(doc.get("_id"))
+    if r and normalize(r["title"])==normalize(doc.get("title")) and r["year"]==doc.get("year"):return r
+    return None
+async def enabled(ctx,uid,group=False):
+    if uid is None or group:return True
+    try:
+        p=await ctx.series_catalog.user_stats_col.find_one({"uid":int(uid)},{"metadata_hidden":1}) or {}
+        return not p.get("metadata_hidden")
+    except Exception:return True
+def poster(r):return "https://image.tmdb.org/t/p/w500"+r["poster"]
+def lines(r,full=False):
+    e=lambda x:html.escape(str(x or ""))
+    vals=[str(r["premiere_year"])]
+    if r.get("rating") and r.get("votes",0):vals.append(f"⭐ {float(r['rating']):.1f}/10 (TMDB)")
+    if r.get("genres"):vals.append(", ".join(r["genres"][:3]))
+    if r.get("status"):vals.append(r["status"])
+    s=" · ".join(e(x) for x in vals)
+    if full:
+        extras=[]
+        if r.get("seasons"):extras.append(f"{r['seasons']} seasons (TMDB)")
+        if r.get("countries"):extras.append(", ".join(r["countries"]))
+        if r.get("language"):extras.append("Original language: "+r["language"])
+        if extras:s+="\n"+e(" · ".join(extras))
+    if r.get("overview"):s+="\n"+e(r["overview"][:550 if full else 240])
+    return s
+async def decorate(ctx,sid,uid,text,rows,group=False):
+    if not await enabled(ctx,uid,group):return text,rows
+    r=match(await ctx.series_catalog.get_show(sid))
+    if not r:return text,rows
+    # Keep captions comfortably inside Telegram's 1024-character limit.
+    addition="\n\n"+lines(r)
+    if len(text)+len(addition)<=850:text+=addition
+    rows.insert(max(0,len(rows)-1),[Btn("ℹ️ Series info & poster",f"ss:info:{sid}")])
+    return text,rows
+async def information(ctx,sid,uid,group=False):
+    d=await ctx.series_catalog.get_show(sid);r=match(d)
+    if not r or not await enabled(ctx,uid,group):return "Series information is unavailable or hidden.",[[Btn("‹ Back to series",f"ss:show:{sid}")]],None
+    t=f"<b>{html.escape(d['title'])} ({r['premiere_year']})</b>\n"+lines(r,True)+"\n\nMetadata provided by TMDB."
+    rows=[[Btn("View on TMDB",url=f"https://www.themoviedb.org/tv/{r['tmdb']}")],[Btn("‹ Back to series",f"ss:show:{sid}"),Btn("Close","ss:close")]]
+    return t,rows,poster(r)

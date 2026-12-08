@@ -42,7 +42,7 @@ def _spawn(coro) -> None:
 
 HTML = ParseMode.HTML
 GROUPS = (ChatType.GROUP, ChatType.SUPERGROUP)
-ADMIN_CMDS = ["perf", "lockstatus", "lockrecover", "indexretry", "anime", "setseries", "setseriesgroup", "setfilmbot", "setseriespicks", "curated", "groupsettings", "donorsettings", "delreq", "setsummary", "seriesdigest", "setseriesupdatechannel", "digestshows", "purgeseries", "stats", "forcesub", "settings", "index", "indexstop", "requests", "misses", "alias", "ban",
+ADMIN_CMDS = ["metadata", "perf", "lockstatus", "lockrecover", "indexretry", "anime", "setseries", "setseriesgroup", "setfilmbot", "setseriespicks", "curated", "groupsettings", "donorsettings", "delreq", "setsummary", "seriesdigest", "setseriesupdatechannel", "digestshows", "purgeseries", "stats", "forcesub", "settings", "index", "indexstop", "requests", "misses", "alias", "ban",
               "unban", "dedupe", "skipped", "picks", "customize", "setwelcome", "setabout", "sethelp", "setimage",
               "clearimage", "setlinks", "clearlinks", "setfooter", "setpicks", "preview", "reparse", "reparsefind", "mergeshows", "dedupeseries", "dedupewhy", "rebuildshows", "seriesaudit", "catalogueaudit", "episodepreview", "aliascheck", "aliasremove", "shortshows", "allowshort", "identities", "repair", "showinfo", "renameshow", "locktitle", "parserrules", "linkmovie", "mergeshow", "addpromo", "delpromo", "promos", "stopreparse", "stopmergeshows",
               "donor", "setdonate", "setcontact", "audioline", "catchup", "adopt", "images", "survey", "audit", "series_skipped", "skipsearch", "skipinfo", "reclassify", "filmreview", "skippedexport", "fixpromoshows", "fixtitles", "dbsize", "skipruns", "skipclear", "dbswitch", "singleshows", "wwemerge", "autoruns"]
@@ -3369,6 +3369,9 @@ async def on_admin_cmd(ctx: Ctx, client, m) -> None:
             await say("\n".join(lines))
     elif cmd == "allowshort":
         await say("Short titles no longer require an allow-list." if ctx.is_admin(uid) else "Admins only.")
+    elif cmd == "metadata":
+        from series_metadata import registry
+        n=len(registry()); await say(f"<b>Series metadata</b>\n{n:,} verified productions in the offline seed. Updated through the repository seed workflow; no runtime TMDB API requests.")
     elif cmd == "repair":
         from catalogue_repair import command
         await command(ctx, uid, args, say, _spawn, client=client)

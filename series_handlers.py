@@ -356,7 +356,8 @@ async def show_screen(ctx, sid, page=0, uid=None, back_results=False, back_disco
     if back_results: rows.append([Btn("‹ Back to results","ss:backresults")])
     elif back_discover: rows.append([Btn("‹ Back to list",f"ss:discover:{back_discover}"), Btn("‹ Discover","ss:discover:menu")])
     rows.append([Btn("Close","ss:close")])
-    return f"<b>{_e(show)}{f' ({year})' if year else ''}</b>\nChoose a season · {len(seasons)} seasons:",rows
+    from series_metadata import decorate
+    return await decorate(ctx,sid,uid,f"<b>{_e(show)}{f' ({year})' if year else ''}</b>\nChoose a season · {len(seasons)} seasons:",rows,group)
 
 async def season_screen(ctx,sid,season,uid=None,back_results=False,back_discover=None,group=False):
     files=await _show_files(ctx,sid,season)
@@ -385,7 +386,8 @@ async def season_screen(ctx,sid,season,uid=None,back_results=False,back_discover
         movies=await ctx.series_catalog.show_movies(sid)
         if movies: r.append([Btn(f"Movies · {len(movies)}",f"ss:movies:{sid}")])
         if any((f.ext or "").lower() in SUB_EXTS for f in files): r.append([Btn("Subtitles",f"ss:subs:{sid}:{season}")])
-        return t,r
+        from series_metadata import decorate
+        return await decorate(ctx,sid,uid,t,r,group)
     for res in ordered_res:
         fs=categories[res]; eps={e for f in fs for e in f.episodes}
         rows.append([Btn(f"{res or 'Unknown'} · {len(eps)} episodes",f"ss:res:{sid}:{season}:{res or 'unknown'}")])
@@ -414,7 +416,8 @@ async def season_screen(ctx,sid,season,uid=None,back_results=False,back_discover
     elif back_discover: rows.append([Btn("‹ Back to list",f"ss:discover:{back_discover}"), Btn("‹ Discover","ss:discover:menu")])
     rows.append([Btn("Close","ss:close")])
     title=files[0].show if files else "Series"; episode_count=len({e for f in videos for e in f.episodes})
-    return f"<b>{_e(title)} · {_e(_season_label(season))}</b>\n{episode_count} episodes indexed. Choose a resolution:",rows
+    from series_metadata import decorate
+    return await decorate(ctx,sid,uid,f"<b>{_e(title)} · {_e(_season_label(season))}</b>\n{episode_count} episodes indexed. Choose a resolution:",rows,group)
 
 async def _resolution_items(ctx,sid,season,res):
     files=await _show_files(ctx,sid,season); wanted=None if res=="unknown" else res
@@ -825,6 +828,16 @@ async def show_pick_screen(ctx, sid: str) -> tuple[str, list]:
 async def discover_screen(ctx,which,uid):
     settings=await ctx.settings()
     if which=="new": rows=await ctx.series_catalog.recent_shows(12); title="Recently added series"
+    elif which=="trending":
+        from series_metadata import registry,match
+        ranked=sorted(((r.get("trend_rank",0),s) for s,r in registry().items() if r.get("trend_rank")),key=lambda x:x[0])
+        rows=[]
+        for _,sid in ranked[:40]:
+            d=await ctx.series_catalog.get_show(sid)
+            if match(d):rows.append(d)
+            if len(rows)>=12:break
+        title="Trending series (TMDB seed)"
+        if not rows:rows=await ctx.series_catalog.popular_shows(12);title="Popular series"
     elif which.startswith("list:"):
         lid=which.split(":",1)[1]
         lst=next((x for x in get_curated_lists(settings) if x["id"]==lid),None)
@@ -964,7 +977,7 @@ async def deliver_file(ctx, client, chat_id: int, f, quiet=False):
 
 _GROUP_NAV_HEADS = {
     "results", "show", "shows", "season", "res", "respage", "goto", "range", "continue",
-    "selchoose", "selpage", "selchoices", "selback", "prefs",
+    "selchoose", "selpage", "selchoices", "selback", "prefs", "info", "searchprompt",
     "ep", "jumpep", "jump", "packs", "specials", "subs", "subspage", "movies",
     "missing", "missall", "backshow", "backresults", "back", "save",
     "reqshow", "reqseason", "reqep", "discover", "surprise",
@@ -1097,6 +1110,10 @@ async def callback(ctx,client,cb,head,arg):
                 getattr(ctx,"pending_targeted_reparse",{}).pop(uid,None)
                 await edit_of(msg)("Targeted reparse cancelled. Nothing was changed.",None); await cb.answer()
             return True
+        if head=="info":
+            from series_metadata import information
+            t,r,photo=await information(ctx,arg,uid,is_group_msg)
+            await edit(t,r,new_photo=photo);await cb.answer();return True
         if head=="searchprompt":
             await edit("<b>Search series</b>\nSend a series title, e.g. The Institute S02E03-E07.",[[Btn("‹ Home","nav:home")]])
             await cb.answer();return True
