@@ -1,0 +1,16 @@
+{
+  "target": 2000,
+  "verified": 2000,
+  "unique_tmdb": 2000,
+  "sources": {
+    "trending": 400,
+    "historical": 600,
+    "popular": 800,
+    "local": 200
+  },
+  "tmdb_requests": 6071,
+  "errors": {},
+  "bytes": 1134879,
+  "complete": true,
+  "database_writes": 0
+}
