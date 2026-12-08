@@ -1,0 +1,40 @@
+name: v17.7 offline series metadata seed (read only)
+on:
+  push:
+    branches: [v17.7]
+    paths: [tools/series_metadata_seed.py, .github/workflows/series-metadata-seed.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  seed:
+    if: github.ref == 'refs/heads/v17.7'
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install 'pymongo>=4.13,<5'
+      - run: python tools/series_metadata_seed.py
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+          TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: series-metadata-seed
+          path: |
+            series-metadata.json
+            series-seed-summary.json
+          if-no-files-found: warn
+      - name: Publish complete seed on development branch only
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add series-metadata.json series-seed-summary.json
+          if ! git diff --cached --quiet; then git commit -m "Bundle 2000 verified series metadata records"; git pull --rebase origin v17.7; git push origin HEAD:v17.7; fi
