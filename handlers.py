@@ -70,9 +70,10 @@ def _markup_error(e: Exception) -> bool:
 
 def reply_to(m, photo=None):
     async def show(text, rows=None):
-        if photo:
+        image = getattr(text, "poster", photo)
+        if image and len(text)<=950:
             try:
-                return await m.reply_photo(photo, caption=text, parse_mode=HTML, reply_markup=kb(rows))
+                return await asyncio.wait_for(m.reply_photo(image, caption=text, parse_mode=HTML, reply_markup=kb(rows)), timeout=5)
             except Exception as e:
                 log.warning("reply_photo failed: %s, fallback to text", e)
         try:
@@ -87,7 +88,33 @@ def reply_to(m, photo=None):
 def edit_of(msg, new_photo=None):
     """Edit a message in place (text or photo caption, or change media); bad markup falls back to plain text."""
     async def show(text, rows=None):
+        explicit_card = hasattr(text, "poster")
+        desired = getattr(text, "poster", new_photo)
         text = _preserve_group_badge(msg, text)
+        if explicit_card and len(text)>950:
+            desired = None
+        # A series card owns its image, never inherit an unrelated welcome/show poster.
+        if explicit_card and getattr(msg, "photo", None):
+            if desired and hasattr(msg, "edit_media"):
+                try:
+                    from pyrogram.types import InputMediaPhoto
+                    return await asyncio.wait_for(msg.edit_media(InputMediaPhoto(desired, caption=text, parse_mode=HTML), reply_markup=kb(rows)), timeout=5)
+                except Exception:
+                    pass
+            try:
+                client = getattr(msg, "_client", None)
+                if client is not None:
+                    sent = await client.send_message(msg.chat.id, text, parse_mode=HTML, reply_markup=kb(rows), disable_web_page_preview=True)
+                else:
+                    sent = await msg.reply_text(text, parse_mode=HTML, reply_markup=kb(rows))
+                try:
+                    await msg.delete()
+                except Exception:
+                    pass
+                return sent
+            except Exception:
+                log.warning("Could not replace series photo with text", exc_info=True)
+                return msg
         for mode, body in ((HTML, text), (ParseMode.DISABLED, _plain(text))):
             try:
                 if getattr(msg, "photo", None):
@@ -99,13 +126,13 @@ def edit_of(msg, new_photo=None):
                         except Exception:
                             pass
                     return await msg.edit_caption(body, parse_mode=mode, reply_markup=kb(rows))
-                if new_photo:
+                if desired:
                     try:
                         client = getattr(msg, "_client", None)
                         if client is not None and hasattr(client, "send_photo"):
-                            sent = await client.send_photo(msg.chat.id, new_photo, caption=body, parse_mode=mode, reply_markup=kb(rows))
+                            sent = await asyncio.wait_for(client.send_photo(msg.chat.id, desired, caption=body, parse_mode=mode, reply_markup=kb(rows)), timeout=5)
                         elif hasattr(msg, "reply_photo"):
-                            sent = await msg.reply_photo(new_photo, caption=body, parse_mode=mode, reply_markup=kb(rows))
+                            sent = await asyncio.wait_for(msg.reply_photo(desired, caption=body, parse_mode=mode, reply_markup=kb(rows)), timeout=5)
                         else:
                             sent = None
                         if sent is not None:
@@ -400,7 +427,11 @@ async def _supporter_reply(ctx, client, m):
 def _supporter_show(show, name):
     prefix = f'⭐ Supporter · {escape(" ".join(str(name or "Supporter").split())[:60])}\n\n'
     async def wrapped(text, rows=None):
-        return await show(prefix + text, rows)
+        combined = prefix + text
+        if hasattr(text, "poster"):
+            from series_metadata import SeriesCard
+            combined = SeriesCard(combined, text.poster)
+        return await show(combined, rows)
     return wrapped
 
 
@@ -553,6 +584,12 @@ async def _resume_after_join(ctx: Ctx, client, uid: int, chat: int) -> None:
     ctx.pending.pop(uid, None)
 
     async def show(text, rows=None, **kw):
+        image = getattr(text, "poster", None)
+        if image and len(text)<=950:
+            try:
+                return await asyncio.wait_for(client.send_photo(uid, image, caption=text, reply_markup=kb(rows), parse_mode=HTML), timeout=5)
+            except Exception:
+                pass
         return await client.send_message(uid, text, reply_markup=kb(rows) if rows else None, parse_mode=HTML,
                                          disable_web_page_preview=True)
     try:
