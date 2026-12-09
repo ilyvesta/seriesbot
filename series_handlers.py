@@ -215,7 +215,7 @@ async def search(ctx, client, show, uid: int, query: str, group: bool=False):
         if sent:
             now=time.monotonic(); ctx.series_sessions={k:v for k,v in ctx.series_sessions.items() if v.get("until",0)>now}
             if len(ctx.series_sessions)>=400: ctx.series_sessions.pop(next(iter(ctx.series_sessions)),None)
-            ctx.series_sessions[(sent.chat.id,sent.id)]={"origin":"direct","owner":uid,"group":bool(group),"until":now+1800}
+            ctx.series_sessions[(sent.chat.id,sent.id)]={"origin":"direct","owner":uid,"group":bool(group),"until":now+1800,"series_card":bool(getattr(t,"poster",None) and getattr(sent,"photo",None))}
             ctx.watch(sent.chat.id,sent.id,await _result_ttl(ctx,group))
         return
     text,buttons,total=await results_screen(ctx,search_query,0,target_season,target_episode,rows_override=candidates,total_override=total)
@@ -998,12 +998,17 @@ async def callback(ctx,client,cb,head,arg):
             # Series screens may originate from the photo-based welcome page.
             # edit_of handles both text messages and photo captions; edit_text
             # alone fails on photos, leaving every button on Discover inert.
+            # Non-card navigation must not retain a previous series poster.
+            from series_metadata import SeriesCard
+            if not hasattr(text,"poster") and getattr(msg,"photo",None) and state_cur and state_cur.get("series_card"):
+                text=SeriesCard(text,new_photo)
             res = await edit_of(msg, new_photo=new_photo)(text, rows)
             target_msg = res if getattr(res, "id", None) else msg
             ttl=await _result_ttl(ctx, is_group_msg)
             sessions = getattr(ctx,"series_sessions",{})
             old_state=sessions.get((msg.chat.id,msg.id))
             if old_state:
+                if hasattr(text,"poster"):old_state["series_card"]=bool(text.poster and getattr(target_msg,"photo",None))
                 old_state["until"]=time.monotonic()+max(1800,ttl*60+60)
                 if target_msg.id != msg.id:
                     sessions[(target_msg.chat.id, target_msg.id)] = old_state
@@ -1113,9 +1118,10 @@ async def callback(ctx,client,cb,head,arg):
                 await edit_of(msg)("Targeted reparse cancelled. Nothing was changed.",None); await cb.answer()
             return True
         if head=="info":
-            from series_metadata import information
-            t,r,photo=await information(ctx,arg,uid,is_group_msg)
-            await edit(t,r,new_photo=photo);await cb.answer();return True
+            # Legacy buttons from messages sent before v17.7.1 return to the integrated card.
+            st=ctx.series_sessions.get((msg.chat.id,msg.id),{})
+            t,r=await show_screen(ctx,arg,uid=uid,back_results=st.get("origin")=="results",back_discover=st.get("discover_which"),group=is_group_msg)
+            await edit(t,r);await cb.answer();return True
         if head=="searchprompt":
             await edit("<b>Search series</b>\nSend a series title, e.g. The Institute S02E03-E07.",[[Btn("‹ Home","nav:home")]])
             await cb.answer();return True
@@ -3769,6 +3775,7 @@ async def open_show_by_id(ctx, show, uid: int, sid: str, season=None, resolution
             ctx.series_sessions.pop(next(iter(ctx.series_sessions)),None)
         ctx.series_sessions[(sent.chat.id, sent.id)] = {
             "origin": "direct",
+            "series_card": bool(getattr(t,"poster",None) and getattr(sent,"photo",None)),
             "owner": uid,
             "group": False,
             "until": now + 1800,
