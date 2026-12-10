@@ -141,7 +141,7 @@ async def results_screen(ctx,query,page=0,target_season=None,target_episode=None
     count_label="300+ matches" if actual_total>300 else f"{actual_total} match(es)"
     return f"<b>Series results</b>{destination} · {count_label} · page {page+1}/{pages}\nChoose a series:",buttons,actual_total
 
-async def _missing_series(ctx,show,uid,query,request,group):
+async def _missing_series(ctx,show,uid,query,request,group,started=None):
     from group_search import allow_miss
     if group and not allow_miss(await ctx.settings(),query,"series"):
         ctx.stats.add("group_ignored_miss");return
@@ -155,9 +155,12 @@ async def _missing_series(ctx,show,uid,query,request,group):
         if len(ctx.series_sessions)>=400:ctx.series_sessions.pop(next(iter(ctx.series_sessions)),None)
         ctx.series_sessions[(sent.chat.id,sent.id)]={"origin":"miss","owner":uid,"group":bool(group),"until":now+1800,"request":request[:100]}
         ctx.watch(sent.chat.id,sent.id,await _result_ttl(ctx,group))
+    from search_experience import result
+    await result(ctx,show,sent,group,False,started)
 
 @_timed("search")
 async def search(ctx, client, show, uid: int, query: str, group: bool=False):
+    started=time.monotonic()
     catalog=getattr(ctx,"series_catalog",None)
     if not catalog:
         await show("The series catalogue is still starting. Please try again shortly.")
@@ -168,7 +171,7 @@ async def search(ctx, client, show, uid: int, query: str, group: bool=False):
         await show(_e(str(exc))+". Use Title S01E03-E07 (up to 100 episodes).")
         return
     if selection:
-        await selection_search(ctx,show,uid,selection,group)
+        await selection_search(ctx,show,uid,selection,group,started)
         return
     clean_query, target_season, target_episode = _parse_search_target(query)
     search_query = clean_query or query
@@ -198,7 +201,7 @@ async def search(ctx, client, show, uid: int, query: str, group: bool=False):
             candidates=full_candidates
             total=len(candidates) if len(candidates)<10 else await catalog.count_search_shows(search_query)
     if not total:
-        await _missing_series(ctx,show,uid,query,query,group)
+        await _missing_series(ctx,show,uid,query,query,group,started)
         return
     ctx.stats.add("search_hit_group" if group else "search_hit_private")
     # If a season was supplied and the title resolves unambiguously (or exactly),
@@ -230,6 +233,10 @@ async def search(ctx, client, show, uid: int, query: str, group: bool=False):
             if len(ctx.series_sessions)>=400: ctx.series_sessions.pop(next(iter(ctx.series_sessions)),None)
             ctx.series_sessions[(sent.chat.id,sent.id)]={"origin":"direct","owner":uid,"group":bool(group),"until":now+1800,"series_card":bool(getattr(t,"poster",None) and getattr(sent,"photo",None))}
             ctx.watch(sent.chat.id,sent.id,await _result_ttl(ctx,group))
+        from search_experience import result
+        missing=any((b.data or "").startswith(("ss:reqep:","ss:reqseason:")) for row in r for b in row) and not any((b.data or "").startswith("ss:file:") for row in r for b in row)
+        if missing:ctx.stats.add("version_unavailable")
+        await result(ctx,show,sent,group,not missing,started,True if getattr(t,"poster",None) else None)
         return
     text,buttons,total=await results_screen(ctx,search_query,0,target_season,target_episode,rows_override=candidates,total_override=total)
     sent=await show(text,buttons)
@@ -241,6 +248,8 @@ async def search(ctx, client, show, uid: int, query: str, group: bool=False):
         snapshot=[{"_id":str(d.get("_id",d.get("sid"))),"title":d.get("title","Series"),"year":d.get("year"),"count":int(d.get("count",0))} for d in all_rows]
         ctx.series_sessions[(sent.chat.id,sent.id)]={"origin":"results","owner":uid,"group":bool(group),"query":search_query[:100],"page":0,"target_season":target_season,"target_episode":target_episode,"rows":snapshot,"total":total,"until":now+1800}
         ctx.watch(sent.chat.id,sent.id,await _result_ttl(ctx,group))
+    from search_experience import result
+    await result(ctx,show,sent,group,True,started)
 
 async def selection_screen(ctx,sid,season,episodes,page=0,back_results=False):
     from episode_queries import compact
@@ -285,7 +294,7 @@ def selection_choices(state):
     rows.append([Btn("Close","ss:close")])
     return f"<b>Choose a series</b> · S{state['season']:02d}{_e(compact(state['episodes'])[:160])}\nPage {page+1}/{pages}",rows
 
-async def selection_search(ctx,show,uid,selection,group=False):
+async def selection_search(ctx,show,uid,selection,group=False,started=None):
     title,season,episodes,year=selection;cat=ctx.series_catalog
     ctx.stats.add("s")
     ctx.stats.add("search_group" if group else "search_private")
@@ -296,7 +305,7 @@ async def selection_search(ctx,show,uid,selection,group=False):
     if not rows:
         from episode_queries import compact
         query=f"{title}"+(f" ({year})" if year else "")+f" S{season:02d} {compact(episodes)}"
-        await _missing_series(ctx,show,uid,query,query,group)
+        await _missing_series(ctx,show,uid,query,query,group,started)
         return
     ctx.stats.add("search_hit_group" if group else "search_hit_private")
     state={"origin":"selection","owner":uid,"group":bool(group),"until":time.monotonic()+1800,"season":season,"episodes":list(episodes),"choices":[{"_id":d["_id"],"title":d["title"],"year":d.get("year"),"count":int(d.get("count",0))} for d in rows],"page":0}
@@ -310,6 +319,10 @@ async def selection_search(ctx,show,uid,selection,group=False):
         if len(ctx.series_sessions)>=400:ctx.series_sessions.pop(next(iter(ctx.series_sessions)),None)
         ctx.series_sessions[(sent.chat.id,sent.id)]=state
         ctx.watch(sent.chat.id,sent.id,await _result_ttl(ctx,group))
+    from search_experience import result
+    available=len(rows)>1 or any((b.data or "").startswith("ss:file:") for row in r for b in row)
+    if not available:ctx.stats.add("version_unavailable")
+    await result(ctx,show,sent,group,available,started)
 
 async def _show_files(ctx,sid,season=None):
     # Some anime uploads use absolute episode numbering and were historically
@@ -317,10 +330,13 @@ async def _show_files(ctx,sid,season=None):
     # If the show has real numbered seasons, retain the stored season values.
     if season == 1:
         numbered, loose = await ctx.series_catalog.season_info(sid)
-        if not numbered and loose:
-            return await ctx.series_catalog.show_files(sid, 0)
-        return await ctx.series_catalog.show_files(sid, 1)
-    return await ctx.series_catalog.show_files(sid,season)
+        if not numbered and loose:season=0
+    records=await ctx.series_catalog.show_files(sid,season)
+    if hasattr(ctx,"settings") and (await ctx.settings()).get("hide_near_duplicates",False):
+        from near_duplicates import visible
+        records,hidden=visible(records)
+        if hidden:ctx.stats.add("duplicate_hidden",hidden)
+    return records
 
 
 async def _show_seasons(ctx,sid):
