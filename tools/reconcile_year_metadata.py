@@ -5,7 +5,6 @@ from pathlib import Path
 import json,sys,os
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from tools.preview_year_consolidation import connect
-from series_metadata import load
 from normalize import normalize
 def reconcile(seed,art,groups,completed):
     rows=dict(seed);images=dict(art);changes=[]
@@ -30,7 +29,11 @@ def main():
     from tools.apply_year_consolidation import load_manifest
     fp,groups=load_manifest(Path("preview"));dbs=connect()
     seed=Path("metadata/series-metadata.json");art=Path("metadata/backdrops.json")
-    old=load(seed);old_art=json.loads(art.read_text())
+    # Validate with the expanded bundle's own loader, not the old 4000-row limit.
+    import importlib.util
+    spec=importlib.util.spec_from_file_location("expanded_series_metadata",seed.parent/"series_metadata.py")
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    old=module.load(seed);old_art=json.loads(art.read_text())
     if len(old)!=5000:raise ValueError("Expected complete 5000-title bundle")
     completed=set()
     for g in groups:
