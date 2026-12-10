@@ -2,7 +2,7 @@ name: Shameless file-level identity audit
 on:
   push:
     branches: [year-consolidation]
-    paths: ['.github/workflows/shameless-audit.yml']
+    paths: ['.github/workflows/shameless-audit.yml','tools/shameless_file_audit.py']
   workflow_dispatch:
 permissions:
   contents: read
