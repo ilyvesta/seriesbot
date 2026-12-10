@@ -233,7 +233,7 @@ async def search(ctx, client, show, uid: int, query: str, group: bool=False):
         if sent:
             now=time.monotonic(); ctx.series_sessions={k:v for k,v in ctx.series_sessions.items() if v.get("until",0)>now}
             if len(ctx.series_sessions)>=400: ctx.series_sessions.pop(next(iter(ctx.series_sessions)),None)
-            ctx.series_sessions[(sent.chat.id,sent.id)]={"origin":"direct","owner":uid,"group":bool(group),"until":now+1800,"series_card":bool(getattr(t,"poster",None) and getattr(sent,"photo",None))}
+            ctx.series_sessions[(sent.chat.id,sent.id)]={"origin":"direct","owner":uid,"group":bool(group),"research_result":True,"until":now+1800,"series_card":bool(getattr(t,"poster",None) and getattr(sent,"photo",None))}
             ctx.watch(sent.chat.id,sent.id,await _result_ttl(ctx,group))
         from search_experience import result
         missing=any((b.data or "").startswith(("ss:reqep:","ss:reqseason:")) for row in r for b in row) and not any((b.data or "").startswith("ss:file:") for row in r for b in row)
@@ -248,7 +248,7 @@ async def search(ctx, client, show, uid: int, query: str, group: bool=False):
         if len(ctx.series_sessions)>=400: ctx.series_sessions.pop(next(iter(ctx.series_sessions)),None)
         all_rows=candidates if total<=len(candidates) else await catalog.search_shows(search_query,min(total,300),0)
         snapshot=[{"_id":str(d.get("_id",d.get("sid"))),"title":d.get("title","Series"),"year":d.get("year"),"count":int(d.get("count",0))} for d in all_rows]
-        ctx.series_sessions[(sent.chat.id,sent.id)]={"origin":"results","owner":uid,"group":bool(group),"query":search_query[:100],"page":0,"target_season":target_season,"target_episode":target_episode,"rows":snapshot,"total":total,"until":now+1800}
+        ctx.series_sessions[(sent.chat.id,sent.id)]={"origin":"results","owner":uid,"group":bool(group),"research_result":True,"query":search_query[:100],"page":0,"target_season":target_season,"target_episode":target_episode,"rows":snapshot,"total":total,"until":now+1800}
         ctx.watch(sent.chat.id,sent.id,await _result_ttl(ctx,group))
     from search_experience import result
     await result(ctx,show,sent,group,True,started)
@@ -312,7 +312,7 @@ async def selection_search(ctx,show,uid,selection,group=False,started=None):
         await _missing_series(ctx,show,uid,query,query,group,started)
         return
     ctx.stats.add("search_hit_group" if group else "search_hit_private")
-    state={"origin":"selection","owner":uid,"group":bool(group),"until":time.monotonic()+1800,"season":season,"episodes":list(episodes),"choices":[{"_id":d["_id"],"title":d["title"],"year":d.get("year"),"count":int(d.get("count",0))} for d in rows],"page":0}
+    state={"origin":"selection","owner":uid,"group":bool(group),"research_result":True,"until":time.monotonic()+1800,"season":season,"episodes":list(episodes),"choices":[{"_id":d["_id"],"title":d["title"],"year":d.get("year"),"count":int(d.get("count",0))} for d in rows],"page":0}
     if len(rows)==1:
         state["sid"]=rows[0]["_id"]
         t,r=await selection_screen(ctx,state["sid"],season,episodes)
@@ -1537,6 +1537,8 @@ async def callback(ctx,client,cb,head,arg):
                 import handlers
                 if not await handlers.missing_channels(ctx,client,uid):
                     if await deliver_file(ctx,client,uid,f,quiet=True):
+                        from search_experience import mark_conversion
+                        mark_conversion(ctx,state_cur,True)
                         ctx.stats.add("group_delivery_direct")
                         await cb.answer("File sent to your DM ✅"); return True
                 username=(getattr(ctx,"bot_username","") or "").lstrip("@")
@@ -1544,7 +1546,9 @@ async def callback(ctx,client,cb,head,arg):
                 await cb.answer(url=f"https://t.me/{username}?start=s_{f.uid}")
                 return True
             await cb.answer("Sending file…")
-            await deliver_file(ctx,client,uid,f)
+            if await deliver_file(ctx,client,uid,f):
+                from search_experience import mark_conversion
+                mark_conversion(ctx,state_cur,False)
             return True
         if head=="mediainfo":
             f=await ctx.series_catalog.get_file(arg)
