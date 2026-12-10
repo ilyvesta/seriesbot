@@ -914,7 +914,8 @@ async def deliver_file(ctx, client, chat_id: int, f, quiet=False):
     """Copy an indexed file; preserve its original filename prominently in the caption."""
     settings=await ctx.settings()
     minutes=int(settings.get("autodelete_min",0) or 0)
-    raw_name=f.name or f"{f.show} {_ep_label(f)}"
+    from release_filename import preferred_filename
+    raw_name=preferred_filename(f.name,getattr(f,"caption","")) or f"{f.show} {_ep_label(f)}"
     from ui import safe_html
     configured = safe_html(str(settings.get("footer") or ""))
     # Old oversized settings may exist. Keep a bounded plain-text version
