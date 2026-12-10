@@ -1,0 +1,74 @@
+name: Reconcile completed repairs and enrich verified targeted shows
+on:
+  push:
+    branches: [year-consolidation]
+    paths: ['.github/workflows/reconcile-completed-metadata.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: series-metadata-reconcile
+  cancel-in-progress: false
+jobs:
+  reconcile:
+    if: github.ref == 'refs/heads/year-consolidation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: consolidation-preview
+          run-id: 48658121746
+          github-token: ${{ github.token }}
+          path: preview
+      - uses: actions/checkout@v4
+        with:
+          ref: metadata-v179
+          path: metadata
+      - name: Reconcile verified completed journal groups
+        run: python tools/reconcile_year_metadata.py
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+      - name: Enrich exact verified Office and Shameless IDs
+        run: python tools/enrich_repaired_titles.py
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+          TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
+      - name: Validate full metadata bundle and run regression tests
+        working-directory: metadata
+        run: |
+          python - <<'PY'
+          from series_metadata import load
+          from artwork import registry
+          rows=load();art=registry()
+          assert len(rows)==5003
+          assert len(art)>=4972
+          assert all(k in rows and rows[k]["tmdb"]==v["tmdb"] for k,v in art.items())
+          for k,tid in (("91a6068f9370",294607),("52b9baa5fc35",2316),("63d010d5496c",2996),("a9878dabd97e",34307)):
+              assert rows[k]["tmdb"]==tid
+          print("FINAL_METADATA_VALIDATED",len(rows),len(art))
+          PY
+          python -m unittest discover -v -p 'test_*.py'
+      - name: Commit verified reconciliation to development branch
+        working-directory: metadata
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add series-metadata.json backdrops.json series_metadata.py artwork.py metadata-repair-summary.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Reconcile completed yearless identities and enrich verified Office and Shameless productions"
+            git pull --rebase origin metadata-v179
+            git push origin HEAD:metadata-v179
+          fi
