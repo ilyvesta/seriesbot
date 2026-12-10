@@ -141,6 +141,21 @@ async def results_screen(ctx,query,page=0,target_season=None,target_episode=None
     count_label="300+ matches" if actual_total>300 else f"{actual_total} match(es)"
     return f"<b>Series results</b>{destination} · {count_label} · page {page+1}/{pages}\nChoose a series:",buttons,actual_total
 
+async def _missing_series(ctx,show,uid,query,request,group):
+    from group_search import allow_miss
+    if group and not allow_miss(await ctx.settings(),query,"series"):
+        ctx.stats.add("group_ignored_miss");return
+    ctx.stats.add("m")
+    ctx.stats.add("miss_group" if group else "miss_private")
+    await ctx.store.add_miss(request)
+    sent=await show(f"No series found for <b>{_e(query)}</b>.\nPlease check the spelling and season or episode number. If correct, request it below.",[[Btn("Request this series","ss:reqshow")],[Btn("Close","ss:close")]])
+    if sent:
+        now=time.monotonic()
+        ctx.series_sessions={k:v for k,v in ctx.series_sessions.items() if v.get("until",0)>now}
+        if len(ctx.series_sessions)>=400:ctx.series_sessions.pop(next(iter(ctx.series_sessions)),None)
+        ctx.series_sessions[(sent.chat.id,sent.id)]={"origin":"miss","owner":uid,"group":bool(group),"until":now+1800,"request":request[:100]}
+        ctx.watch(sent.chat.id,sent.id,await _result_ttl(ctx,group))
+
 @_timed("search")
 async def search(ctx, client, show, uid: int, query: str, group: bool=False):
     catalog=getattr(ctx,"series_catalog",None)
@@ -158,6 +173,7 @@ async def search(ctx, client, show, uid: int, query: str, group: bool=False):
     clean_query, target_season, target_episode = _parse_search_target(query)
     search_query = clean_query or query
     ctx.stats.add("s")
+    ctx.stats.add("search_group" if group else "search_private")
     try: await catalog.bump_user_stat(uid,"searches")
     except Exception: pass
     # Exact full-title identity wins before interpreting a trailing number as an episode.
@@ -182,12 +198,9 @@ async def search(ctx, client, show, uid: int, query: str, group: bool=False):
             candidates=full_candidates
             total=len(candidates) if len(candidates)<10 else await catalog.count_search_shows(search_query)
     if not total:
-        if group and (await ctx.settings()).get("group_silent_miss",True): return
-        await ctx.store.add_miss(query)
-        ctx.series_pending_requests[uid]=search_query[:100]
-        buttons=[[Btn("Request this series","ss:reqshow")],[Btn("Close","ss:close")]]
-        await show(f"No series found for <b>{_e(query)}</b>.\nYou can request it, or check the spelling and try again.",buttons)
+        await _missing_series(ctx,show,uid,query,query,group)
         return
+    ctx.stats.add("search_hit_group" if group else "search_hit_private")
     # If a season was supplied and the title resolves unambiguously (or exactly),
     # skip the title screen and take the user directly to that season's resolutions.
     # An exact title is a ranking signal, not a reason to hide other catalogue
@@ -275,14 +288,17 @@ def selection_choices(state):
 async def selection_search(ctx,show,uid,selection,group=False):
     title,season,episodes,year=selection;cat=ctx.series_catalog
     ctx.stats.add("s")
+    ctx.stats.add("search_group" if group else "search_private")
     try:await cat.bump_user_stat(uid,"searches")
     except Exception:pass
     rows=await cat.search_shows(title,300,0)
     if year is not None:rows=[d for d in rows if d.get("year")==year]
     if not rows:
-        if group and (await ctx.settings()).get("group_silent_miss",True):return
-        await show(f"No series found for <b>{_e(title)}</b>." ,[[Btn("Close","ss:close")]])
+        from episode_queries import compact
+        query=f"{title}"+(f" ({year})" if year else "")+f" S{season:02d} {compact(episodes)}"
+        await _missing_series(ctx,show,uid,query,query,group)
         return
+    ctx.stats.add("search_hit_group" if group else "search_hit_private")
     state={"origin":"selection","owner":uid,"group":bool(group),"until":time.monotonic()+1800,"season":season,"episodes":list(episodes),"choices":[{"_id":d["_id"],"title":d["title"],"year":d.get("year"),"count":int(d.get("count",0))} for d in rows],"page":0}
     if len(rows)==1:
         state["sid"]=rows[0]["_id"]
@@ -1274,7 +1290,9 @@ async def callback(ctx,client,cb,head,arg):
             st=ctx.series_sessions.get((msg.chat.id,msg.id),{}); t,r=await show_screen(ctx,arg,uid=uid,back_results=st.get("origin")=="results",back_discover=st.get("discover_which") if st.get("origin")=="discover" else None,group=is_group_msg)
             await edit(t,r); await cb.answer(msgtext,show_alert=False); return True
         if head=="reqshow":
-            query=ctx.series_pending_requests.pop(uid,None)
+            st=ctx.series_sessions.get((msg.chat.id,msg.id),{})
+            query=st.get("request") if st.get("origin")=="miss" and st.get("owner")==uid and st.get("until",0)>time.monotonic() else None
+            if not query and not is_group_msg:query=ctx.series_pending_requests.pop(uid,None)
             if not query: await cb.answer("That request expired. Search again.",show_alert=True); return True
             key=_request_key(query)
             people,is_new,added=await ctx.store.add_request(key,query,uid)
