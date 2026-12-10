@@ -33,7 +33,8 @@ def match(doc):
     if r and normalize(r["title"])==normalize(doc.get("title")) and r["year"]==doc.get("year"):return r
     return None
 async def enabled(ctx,uid,group=False):
-    if uid is None or group:return True
+    if group:return (await ctx.settings()).get('group_metadata_enabled',True)
+    if uid is None:return True
     try:
         p=await ctx.series_catalog.user_stats_col.find_one({"uid":int(uid)},{"metadata_hidden":1}) or {}
         return not p.get("metadata_hidden")
@@ -68,7 +69,8 @@ async def decorate(ctx,sid,uid,text,rows,group=False):
     # Keep captions comfortably inside Telegram's 1024-character limit.
     addition="\n\n"+lines(r)
     if len(text)+len(addition)<=850:text+=addition
-    return SeriesCard(text,poster(r) if len(text)<=850 else None),rows
+    images=not group or (await ctx.settings()).get('group_images_enabled',True)
+    return SeriesCard(text,poster(r) if images and len(text)<=850 else None),rows
 async def information(ctx,sid,uid,group=False):
     d=await ctx.series_catalog.get_show(sid);r=match(d)
     if not r or not await enabled(ctx,uid,group):return "Series information is unavailable or hidden.",[[Btn("‹ Back to series",f"ss:show:{sid}")]],None
