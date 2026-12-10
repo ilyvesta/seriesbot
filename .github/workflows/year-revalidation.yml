@@ -2,7 +2,7 @@ name: Revalidate 320 yearless identity candidates
 on:
   push:
     branches: [year-consolidation]
-    paths: ['.github/workflows/year-revalidation.yml']
+    paths: ['.github/workflows/year-revalidation.yml','tools/revalidate_year_candidates.py']
   workflow_dispatch:
 permissions:
   contents: read
