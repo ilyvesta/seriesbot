@@ -1,0 +1,38 @@
+name: Review protected yearless identities
+on:
+  push:
+    branches: [year-consolidation]
+    paths: ['.github/workflows/protected-year-review.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  review:
+    if: github.ref == 'refs/heads/year-consolidation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: year-revalidation
+          run-id: 48641919457
+          github-token: ${{ github.token }}
+          path: audit
+      - run: python tools/protected_year_review.py
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: protected-year-review
+          path: protected-year-review/
+          if-no-files-found: warn
