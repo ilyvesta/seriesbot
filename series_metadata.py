@@ -69,8 +69,10 @@ async def decorate(ctx,sid,uid,text,rows,group=False):
     # Keep captions comfortably inside Telegram's 1024-character limit.
     addition="\n\n"+lines(r)
     if len(text)+len(addition)<=850:text+=addition
-    images=not group or (await ctx.settings()).get('group_images_enabled',True)
-    return SeriesCard(text,poster(r) if images and len(text)<=850 else None),rows
+    from artwork import image_url,image_style
+    settings=await ctx.settings() if hasattr(ctx,"settings") else {}
+    images=not group or settings.get("group_images_enabled",True)
+    return SeriesCard(text,image_url(sid,r,image_style(settings,group)) if images and len(text)<=850 else None),rows
 async def information(ctx,sid,uid,group=False):
     d=await ctx.series_catalog.get_show(sid);r=match(d)
     if not r or not await enabled(ctx,uid,group):return "Series information is unavailable or hidden.",[[Btn("‹ Back to series",f"ss:show:{sid}")]],None
