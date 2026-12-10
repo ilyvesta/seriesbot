@@ -11,7 +11,7 @@ def load(path=PATH):
     if not path.exists():return {}
     if path.stat().st_size>8_000_000:raise ValueError("Metadata seed too large")
     obj=json.loads(path.read_text(encoding="utf-8"))
-    if obj.get("schema")!=1 or not isinstance(obj.get("entries"),dict) or len(obj["entries"])>5000:raise ValueError("Invalid metadata seed")
+    if obj.get("schema")!=1 or not isinstance(obj.get("entries"),dict) or len(obj["entries"])>5003:raise ValueError("Invalid metadata seed")
     entries=obj["entries"];out={};seen=set()
     for sid,r in entries.items():
         if not re.fullmatch(r"[a-f0-9]{12}",sid) or not isinstance(r,dict):raise ValueError("Invalid metadata identity")

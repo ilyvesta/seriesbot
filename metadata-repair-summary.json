@@ -1,0 +1,52 @@
+{
+  "base_cards": 5000,
+  "added": 3,
+  "total": 5003,
+  "backdrops": 4975,
+  "targeted_tmdb_requests": 3,
+  "database_writes": 0,
+  "reconciliation": {
+    "completed_groups": 36,
+    "metadata_rekeyed": 7,
+    "metadata_records": 5000,
+    "backdrops": 4972,
+    "changes": [
+      {
+        "source": "32869bdb0941",
+        "target": "27521a5e2b3d",
+        "tmdb": 135647
+      },
+      {
+        "source": "3b4c4d7cd409",
+        "target": "fe225a777ea1",
+        "tmdb": 203504
+      },
+      {
+        "source": "c6d8ec673f9f",
+        "target": "fbe7666091dc",
+        "tmdb": 77686
+      },
+      {
+        "source": "6c7bd5219214",
+        "target": "e49964189d38",
+        "tmdb": 249042
+      },
+      {
+        "source": "8add616e20dc",
+        "target": "5c89c5e24c14",
+        "tmdb": 256694
+      },
+      {
+        "source": "bdf5f5ef0a34",
+        "target": "10933cfc3d58",
+        "tmdb": 201304
+      },
+      {
+        "source": "3a33dd62c3b6",
+        "target": "7df77f5a4245",
+        "tmdb": 139686
+      }
+    ],
+    "database_writes": 0
+  }
+}
