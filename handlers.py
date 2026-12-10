@@ -2029,6 +2029,10 @@ async def _admin_cb(ctx: Ctx, client, cb, head: str, arg: str) -> None:
             await ctx.set_setting("group_mention_only", not s.get("group_mention_only", False))
         elif arg == "sil":
             await ctx.set_setting("group_silent_miss", not s.get("group_silent_miss", True))
+        elif arg == "meta":
+            await ctx.set_setting("group_metadata_enabled", not s.get("group_metadata_enabled", True))
+        elif arg == "img":
+            await ctx.set_setting("group_images_enabled", not s.get("group_images_enabled", True))
         elif arg == "len":
             lens = [40, 60, 80, 100]
             cur = s.get("group_max_len", 60)
