@@ -46,6 +46,20 @@ def main():
         targets=[r for db in dbs for r in db.series_shows.find({"_id":b})]
         if len(targets)!=1 or targets[0].get("title")!=g["target_show"][1]["title"] or targets[0].get("year")!=g["target_show"][1]["year"]:raise ValueError("Target changed")
         completed.add(a)
+    if Path("protected-review/classifications.json").exists() and Path("audit/candidate-mappings.json").exists():
+        from tools.apply_protected_years import registry,PREFIX
+        protected_fp,protected_groups=registry()
+        for candidate in protected_groups:
+            a,b=candidate["source_sid"],candidate["target_sid"]
+            j=dbs[1].series_maintenance.find_one({"_id":PREFIX+a},{"source":1,"target":1,"tmdb":1,"manifest":1,"status":1,"target_show":1})
+            if not j or j.get("status")!="complete" or j.get("manifest")!=protected_fp:continue
+            if j["source"]!=a or j["target"]!=b or j["tmdb"]!=candidate["tmdb_id"]:raise ValueError("Protected journal identity mismatch")
+            if any(db.series_shows.find_one({"_id":a}) or db.series_files.find_one({"sid":a}) for db in dbs):raise ValueError("Protected source remains live")
+            aliases=[d for db in dbs for d in db.series_show_aliases.find({"_id":a})]
+            targets=[d for db in dbs for d in db.series_shows.find({"_id":b})]
+            if len(aliases)!=1 or aliases[0].get("sid")!=b or len(targets)!=1 or targets[0].get("title")!=j["target_show"][1]["title"] or targets[0].get("year")!=j["target_show"][1]["year"]:raise ValueError("Protected alias or target mismatch")
+            groups.append({"source":a,"target":b,"tmdb":j["tmdb"],"target_show":j["target_show"]})
+            completed.add(a)
     rows,images,changes=reconcile(old,old_art,groups,completed)
     # Preserve the complete original seed envelope, not only entries.
     obj=json.loads(seed.read_text());obj["entries"]=rows
