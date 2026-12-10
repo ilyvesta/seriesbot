@@ -82,6 +82,7 @@ def reply_to(m, photo=None):
             if not _markup_error(e):
                 raise
             return await m.reply_text(_plain(text), parse_mode=ParseMode.DISABLED, reply_markup=kb(rows))
+    show.source_message=m
     return show
 
 
@@ -432,6 +433,7 @@ def _supporter_show(show, name):
             from series_metadata import SeriesCard
             combined = SeriesCard(combined, text.poster)
         return await show(combined, rows)
+    wrapped.source_message=getattr(show,"source_message",None)
     return wrapped
 
 
@@ -2049,6 +2051,14 @@ async def _admin_cb(ctx: Ctx, client, cb, head: str, arg: str) -> None:
             await ctx.set_setting("group_metadata_enabled", not s.get("group_metadata_enabled", True))
         elif arg == "img":
             await ctx.set_setting("group_images_enabled", not s.get("group_images_enabled", True))
+        elif arg in ("style","privateart"):
+            from artwork import image_style,next_style
+            group=arg=="style"
+            await ctx.set_setting("group_image_style" if group else "private_image_style",next_style(image_style(s,group)))
+        elif arg == "react":
+            await ctx.set_setting("group_reactions",not s.get("group_reactions",False))
+        elif arg == "dupes":
+            await ctx.set_setting("hide_near_duplicates",not s.get("hide_near_duplicates",False))
         elif arg == "len":
             lens = [40, 60, 80, 100]
             cur = s.get("group_max_len", 60)
@@ -3749,6 +3759,8 @@ async def on_admin_cmd(ctx: Ctx, client, m) -> None:
         lines += ["", f"<b>Today</b>  ({day}, Lagos time)", f"Users active: {t.get('u', 0):,}",
                   f"New users: {t.get('n', 0):,}", f"Searches: {t.get('s', 0):,}", f"Files sent: {t.get('f', 0):,}",
                   f"Requests: {t.get('r', 0):,}"]
+        from search_experience import report
+        lines+=report(t)
         top = []
         if getattr(ctx, "series_catalog", None):
             for d in await ctx.series_catalog.popular_shows(5):
