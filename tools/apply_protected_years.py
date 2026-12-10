@@ -1,0 +1,224 @@
+"""Consolidate only reviewed reference-bearing whole identities.
+The original revalidation snapshots and protected classifications are required.
+All file and user-reference preimages remain in private MongoDB journals.
+No progress record is deleted or overwritten; collisions stop the group.
+"""
+from __future__ import annotations
+import os,sys,json,hashlib,time,asyncio
+from pathlib import Path
+from collections import Counter,defaultdict
+from dataclasses import replace
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from bson import BSON
+from pymongo import AsyncMongoClient,UpdateOne
+from multidb import FederatedDB
+from series_catalog import SeriesFile,duplicate_key
+from normalize import normalize
+from identity175 import sid as canonical_sid
+from alias_integrity import analyze,ACTIVE_KEY
+from tools.preview_year_consolidation import digest,REFS
+from tools.apply_year_consolidation import rows_for,after_doc
+
+ALLOWED={"source_references_need_journal","target_only_references_safe","historical_alias_chain_safe"}
+PREFIX="protectedyear179:"
+def registry():
+    raw=Path("audit/candidate-mappings.json").read_bytes()
+    candidates=json.loads(raw)
+    reviews=json.loads(Path("protected-review/classifications.json").read_text())
+    assert len(candidates)==320 and len(reviews)==20
+    by={r["source_sid"]:r for r in candidates if r["user_references"] or r["incoming_aliases"]}
+    assert len(by)==20 and set(by)=={r["source"] for r in reviews}
+    selected=[]
+    for v in reviews:
+        r=by[v["source"]]
+        assert r["target_sid"]==v["target"] and r["tmdb_id"]==v["tmdb"] and r["source_files"]==v["files"]
+        if v["status"] in ALLOWED:
+            assert not v.get("progress_conflicts") and r["status"]=="unique_production_candidate"
+            selected.append(r)
+    assert len(selected)==15
+    return hashlib.sha256(raw).hexdigest(),selected
+
+def replace_watchlist(sids,a,b):
+    return list(dict.fromkeys(b if x==a else x for x in sids))
+
+def plan_refs(source,target,a,b):
+    """Return only updates, never insert or delete user rows."""
+    out=[];keys=set()
+    for c,i,d in source:
+        key=(c,i,str(d["_id"]))
+        if key in keys:raise ValueError("duplicate physical reference")
+        keys.add(key)
+        if c=="series_progress":
+            if sum(x[0]==c and x[2]["uid"]==d["uid"] for x in source)!=1 or any(x[0]==c and x[2]["uid"]==d["uid"] for x in target):
+                raise ValueError("progress collision")
+            fields={"sid":b}
+        elif c=="series_watchlists":
+            if sum(x[0]==c and x[2]["uid"]==d["uid"] for x in source)!=1 or any(x[0]==c and x[2]["uid"]==d["uid"] and (x[1],x[2]["_id"])!=(i,d["_id"]) for x in target):
+                raise ValueError("watchlist collision")
+            fields={"sids":replace_watchlist(d["sids"],a,b)}
+        else:
+            # Unexpected reference categories require a separately reviewed plan.
+            raise ValueError("unreviewed source reference")
+        out.append({"collection":c,"cluster":i,"before":d,"after":fields})
+    return out
+
+async def references(dbs,sid):
+    return [(c,i,d) for c,k in REFS for i,db in enumerate(dbs) async for d in db[c].find({k:sid})]
+
+async def protected(dbs,ids):
+    for db in dbs:
+        cfg=await db.settings.find_one({"_id":"main"}) or {}
+        if any(x in json.dumps(cfg,default=str) for x in ids):return "settings_reference"
+        if await db.series_maintenance.find_one({"_id":ACTIVE_KEY}):return "alias_quarantine"
+    return None
+
+async def alias_guard(dbs,a,b,journal=None):
+    rows=[d for _,d in await rows_for(dbs,"series_show_aliases",{})]
+    if len(rows)>12000:return "alias_graph_bound"
+    owned=[r for r in rows if r["_id"]==a and journal and r.get("sid")==b and r.get("year_merge")==journal["_id"]]
+    if len(owned)>1:return "duplicate_owned_alias"
+    if owned:rows.remove(owned[0])
+    if any(r["_id"] in (a,b) for r in rows):return "outgoing_alias"
+    ids={r["_id"] for r in rows}|{r["sid"] for r in rows}|{a,b}
+    shows={}
+    for _,d in await rows_for(dbs,"series_shows",{"_id":{"$in":list(ids)}}):
+        if d["_id"] in shows:return "duplicate_alias_identity"
+        shows[d["_id"]]=d
+    # Reconstruct the pre-retirement source when resuming a journal.
+    if a not in shows and journal:shows[a]=journal["source_show"][1]
+    safe,bad,_=analyze(rows,shows)
+    incoming=[r for r in rows if r.get("sid")==a]
+    if any(r["_id"] in bad or r["_id"] in shows or sum(x["_id"]==r["_id"] for x in rows)!=1 for r in incoming):return "unsafe_incoming_alias"
+    post={k:v for k,v in shows.items() if k!=a}
+    new_rows=rows+[{"_id":a,"sid":b}]
+    after,bad_after,_=analyze(new_rows,post)
+    if after.get(a)!=b or any(k not in bad and k in bad_after for k in safe):return "unsafe_simulated_alias"
+    if any(after.get(k)!=(b if v==a else v) for k,v in safe.items()):return "unexpected_alias_change"
+    return None
+
+async def prepare(dbs,r):
+    a,b=r["source_sid"],r["target_sid"]
+    ids={a,b};why=await protected(dbs,ids)
+    if why:return why,None
+    shows=await rows_for(dbs,"series_shows",{"_id":{"$in":list(ids)}})
+    if len(shows)!=2 or {d["_id"] for _,d in shows}!=ids:return "show_changed",None
+    by={d["_id"]:(i,d) for i,d in shows};s,t=by[a][1],by[b][1]
+    if s.get("manual_title") or t.get("manual_title") or s.get("year") is not None or type(t.get("year")) is not int or normalize(s["title"])!=normalize(t["title"]) or canonical_sid(s["title"],None)!=a or canonical_sid(t["title"],t["year"])!=b:return "identity_changed",None
+    expected={(p["cluster"],p["uid"]):p["sha256"] for pp in r["snapshot"].values() for p in pp}
+    files=await rows_for(dbs,"series_files",{"sid":{"$in":list(ids)}})
+    if len(files)!=len(expected) or len({d["_id"] for _,d in files})!=len(files) or any(expected.get((i,d["_id"]))!=digest(d) for i,d in files) or any(sum(d["sid"]==x for _,d in files)!=by[x][1]["count"] for x in ids):return "file_snapshot_changed",None
+    why=await alias_guard(dbs,a,b)
+    if why:return why,None
+    try:refplan=plan_refs(await references(dbs,a),await references(dbs,b),a,b)
+    except ValueError as e:return str(e),None
+    moves=[];target_proof=[]
+    for i,d in files:
+        if d["sid"]==a:
+            rec=replace(SeriesFile.from_doc(d),sid=b,show=t["title"],year=t["year"])
+            moves.append({"cluster":i,"before":d,"after":{"sid":b,"show":t["title"],"year":t["year"],"dupe_key":duplicate_key(rec)}})
+        else:target_proof.append({"cluster":i,"uid":d["_id"],"sha256":digest(d)})
+    return None,{"source":a,"target":b,"tmdb":r["tmdb_id"],"source_show":list(by[a]),"target_show":list(by[b]),"moves":moves,"target_proof":target_proof,"references":refplan}
+
+async def verify_pending(dbs,j):
+    a,b=j["source"],j["target"]
+    why=await protected(dbs,{a,b})
+    if why:raise RuntimeError("Pending group protected: "+why)
+    why=await alias_guard(dbs,a,b,j)
+    if why:raise RuntimeError("Pending alias guard: "+why)
+    rows=await rows_for(dbs,"series_files",{"sid":{"$in":[a,b]}})
+    current={(i,d["_id"]):d for i,d in rows}
+    if len(rows)!=len(current) or len({d["_id"] for _,d in rows})!=len(rows) or len(rows)!=len(j["moves"])+len(j["target_proof"]):raise RuntimeError("Pending file set changed")
+    remaining=[]
+    for m in j["moves"]:
+        d=current.get((m["cluster"],m["before"]["_id"]))
+        if d==m["before"]:remaining.append(m)
+        elif d!=after_doc(m):raise RuntimeError("Pending file snapshot conflict")
+    for p in j["target_proof"]:
+        d=current.get((p["cluster"],p["uid"]))
+        if not d or digest(d)!=p["sha256"]:raise RuntimeError("Pending target snapshot conflict")
+    shows=await rows_for(dbs,"series_shows",{"_id":{"$in":[a,b]}})
+    by={d["_id"]:(i,d) for i,d in shows}
+    if len(by)!=len(shows) or b not in by or (remaining and a not in by):raise RuntimeError("Pending show missing")
+    for key,pre in ((a,j["source_show"]),(b,j["target_show"])):
+        if key not in by:continue
+        i,d=by[key]
+        if i!=pre[0] or d.get("manual_title") or d.get("title")!=pre[1]["title"] or d.get("year")!=pre[1].get("year"):raise RuntimeError("Pending show changed")
+    return remaining
+
+async def migrate_refs(dbs,j):
+    a,b=j["source"],j["target"]
+    planned={(x["collection"],x["cluster"],str(x["before"]["_id"])) for x in j["references"]}
+    live=await references(dbs,a)
+    if any((c,i,str(d["_id"])) not in planned for c,i,d in live):raise RuntimeError("Late source reference; retained for recovery")
+    for r in j["references"]:
+        c,i,d=r["collection"],r["cluster"],r["before"]
+        col=dbs[i][c];current=await col.find_one({"_id":d["_id"]})
+        expected={**d,**r["after"]}
+        if current==expected:continue
+        if current!=d:raise RuntimeError("User state changed; do not overwrite")
+        if c=="series_progress":
+            if any([await db.series_progress.find_one({"sid":b,"uid":d["uid"]}) for db in dbs]):raise RuntimeError("Late progress collision")
+            filt={"_id":d["_id"],"sid":a,"updated":d.get("updated")}
+        else:
+            filt={"_id":d["_id"],"sids":d["sids"]}
+        result=await col.update_one(filt,{"$set":r["after"]})
+        if result.matched_count!=1 or await col.find_one({"_id":d["_id"]})!=expected:raise RuntimeError("Reference migration verification failed")
+    if await references(dbs,a):raise RuntimeError("Source references remain")
+
+async def apply_group(fdb,dbs,r,fp,preflight):
+    a,b=r["source_sid"],r["target_sid"];jid=PREFIX+a;meta=dbs[1].series_maintenance
+    async with fdb.catalogue_write("protectedyear179.group"):
+        j=await meta.find_one({"_id":jid})
+        if j:
+            if j.get("manifest")!=fp or j.get("target")!=b:raise RuntimeError("Existing protected journal conflict")
+            if j.get("status")=="complete":return "already_complete",len(j["moves"])
+            if preflight:raise RuntimeError("Pending protected journal requires recovery")
+        else:
+            why,g=await prepare(dbs,r)
+            if why:return why,0
+            if preflight:return "eligible",len(g["moves"])
+            j={"_id":jid,**g,"manifest":fp,"status":"pending","created":time.time()}
+            if len(BSON.encode(j))>8_000_000:raise RuntimeError("Protected journal size bound")
+            await meta.insert_one(j)
+            if await meta.find_one({"_id":jid})!=j:raise RuntimeError("Protected journal verification failed")
+        remaining=await verify_pending(dbs,j)
+        for i,db in enumerate(dbs):
+            ops=[UpdateOne({"_id":m["before"]["_id"],"sid":a},{"$set":m["after"]}) for m in remaining if m["cluster"]==i]
+            for k in range(0,len(ops),100):
+                chunk=ops[k:k+100];result=await db.series_files.bulk_write(chunk,ordered=True)
+                if result.matched_count!=len(chunk):raise RuntimeError("Protected file write incomplete")
+        if await verify_pending(dbs,j):raise RuntimeError("Protected file verification incomplete")
+        await migrate_refs(dbs,j)
+        src=dbs[j["source_show"][0]].series_shows;dst=dbs[j["target_show"][0]].series_shows
+        total=sum([await db.series_files.count_documents({"sid":b}) for db in dbs])
+        if total!=len(j["moves"])+len(j["target_proof"]):raise RuntimeError("Protected recount failed")
+        await dst.update_one({"_id":b,"year_merge_sources":{"$ne":a}},{"$inc":{"hits":int(j["source_show"][1].get("hits",0))},"$addToSet":{"year_merge_sources":a},"$set":{"count":total}})
+        await dst.update_one({"_id":b},{"$set":{"count":total}})
+        existing=await dbs[1].series_show_aliases.find_one({"_id":a})
+        if not existing:
+            await dbs[1].series_show_aliases.insert_one({"_id":a,"sid":b,"updated":time.time(),"year_merge":jid})
+        elif existing.get("sid")!=b or existing.get("year_merge")!=jid:raise RuntimeError("Protected alias conflict")
+        if await references(dbs,a):raise RuntimeError("Late source reference")
+        await src.delete_one({"_id":a,"year":None,"manual_title":{"$ne":True}})
+        if await src.find_one({"_id":a}) or any([await db.series_files.count_documents({"sid":a}) for db in dbs]):raise RuntimeError("Protected source not retired")
+        verify=await dst.find_one({"_id":b})
+        if not verify or verify["count"]!=total or a not in verify.get("year_merge_sources",[]):raise RuntimeError("Protected target verification failed")
+        if await references(dbs,a):raise RuntimeError("Late reference after retirement; journal retained")
+        await meta.update_one({"_id":jid,"manifest":fp},{"$set":{"status":"complete","completed":time.time(),"moved":len(j["moves"]),"references_migrated":len(j["references"])}})
+        return "applied",len(j["moves"])
+
+async def main():
+    fp,groups=registry();preflight="--preview" in sys.argv
+    if not preflight and os.environ.get("APPROVE_PROTECTED")!="verified-reviewed-15":raise RuntimeError("Explicit protected manifest approval missing")
+    clients=[AsyncMongoClient(os.environ[k],serverSelectionTimeoutMS=15000,socketTimeoutMS=120000) for k in ("SERIES_MONGO_URI","SERIES_MONGO_URI_2")]
+    dbs=[c[os.getenv(k) or os.getenv("SERIES_DB") or "seriesbot"] for c,k in zip(clients,("SERIES_DB","SERIES_DB_2"))]
+    fdb=FederatedDB(*dbs);counts=Counter();files=0
+    try:
+        for r in groups:
+            status,n=await apply_group(fdb,dbs,r,fp,preflight)
+            counts[status]+=1;files+=n
+            print("PROTECTED_PROGRESS",json.dumps({"groups":sum(counts.values()),"status":status,"files":files}),flush=True)
+        print("PROTECTED_APPLY_COMPLETE",json.dumps({"statuses":dict(counts),"files":files,"preview":preflight,"media_deleted":0}),flush=True)
+    finally:
+        for c in clients:await c.close()
+if __name__=="__main__":asyncio.run(main())
