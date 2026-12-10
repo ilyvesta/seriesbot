@@ -2,7 +2,7 @@ name: v17.7 user experience tests
 on:
   push:
     branches: [v17.7, v17.7.1, v17.8]
-    paths: ['episode_queries.py','series_handlers.py','handlers.py','ui.py','series_metadata.py','test_episode_queries.py','test_series_metadata.py','release_filename.py','test_release_filename.py','test_group_search.py','group_search.py','request_replies.py','artwork.py','backdrops.json','near_duplicates.py','search_experience.py','test_release_integration.py','.github/workflows/v177-tests.yml']
+    paths: ['episode_queries.py','series_handlers.py','handlers.py','ui.py','series_metadata.py','test_episode_queries.py','test_series_metadata.py','release_filename.py','test_release_filename.py','test_group_search.py','group_search.py','request_replies.py','artwork.py','backdrops.json','near_duplicates.py','search_experience.py','test_release_integration.py','test_handler_flows.py','.github/workflows/v177-tests.yml']
 permissions:
   contents: read
 jobs:
