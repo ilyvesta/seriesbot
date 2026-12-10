@@ -1,0 +1,18 @@
+name: Yearless consolidation safety tests
+on:
+  push:
+    branches: [year-consolidation]
+    paths: ['.github/workflows/year-safety-tests.yml','test_year_consolidation.py','tools/apply_year_consolidation.py','tools/reconcile_year_metadata.py','tools/preview_year_consolidation.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q . && python -m unittest discover -v -p 'test_*.py'
