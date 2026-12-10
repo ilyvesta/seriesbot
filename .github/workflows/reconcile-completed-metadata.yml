@@ -8,7 +8,7 @@ permissions:
   contents: write
   actions: read
 concurrency:
-  group: series-metadata-reconcile
+  group: series-year-consolidation-apply
   cancel-in-progress: false
 jobs:
   reconcile:
@@ -31,6 +31,11 @@ jobs:
         with:
           ref: metadata-v179
           path: metadata
+      - name: Check preceding migration status
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run view 48675996043 --repo ilyvesta/seriesbot --json status,conclusion
       - name: Reconcile verified completed journal groups
         run: python tools/reconcile_year_metadata.py
         env:
