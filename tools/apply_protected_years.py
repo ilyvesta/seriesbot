@@ -154,7 +154,11 @@ async def migrate_refs(dbs,j):
         c,i,d=r["collection"],r["cluster"],r["before"]
         col=dbs[i][c];current=await col.find_one({"_id":d["_id"]})
         expected={**d,**r["after"]}
-        if current==expected:continue
+        if current==expected:
+            if c=="series_progress":
+                found=[x for db in dbs async for x in db.series_progress.find({"sid":b,"uid":d["uid"]})]
+                if len(found)!=1 or found[0]!=expected:raise RuntimeError("Late progress collision")
+            continue
         if current!=d:raise RuntimeError("User state changed; do not overwrite")
         if c=="series_progress":
             if any([await db.series_progress.find_one({"sid":b,"uid":d["uid"]}) for db in dbs]):raise RuntimeError("Late progress collision")
@@ -181,6 +185,29 @@ async def apply_group(fdb,dbs,r,fp,preflight):
             if len(BSON.encode(j))>8_000_000:raise RuntimeError("Protected journal size bound")
             await meta.insert_one(j)
             if await meta.find_one({"_id":jid})!=j:raise RuntimeError("Protected journal verification failed")
+        # Prove the private journal still binds every original audited file and
+        # does not permit additional field changes, even on a resumed run.
+        expected={(p["cluster"],p["uid"]):p["sha256"] for pp in r["snapshot"].values() for p in pp}
+        actual={}
+        target_show=j["target_show"][1]
+        assert j["source"]==a and j["target"]==b and j["tmdb"]==r["tmdb_id"]
+        assert target_show["_id"]==b and canonical_sid(target_show["title"],target_show["year"])==b
+        for m in j["moves"]:
+            d=m["before"];key=(m["cluster"],d["_id"])
+            assert key not in actual and d["sid"]==a
+            rec=replace(SeriesFile.from_doc(d),sid=b,show=target_show["title"],year=target_show["year"])
+            assert m["after"]=={"sid":b,"show":target_show["title"],"year":target_show["year"],"dupe_key":duplicate_key(rec)}
+            actual[key]=digest(d)
+        for proof in j["target_proof"]:
+            key=(proof["cluster"],proof["uid"])
+            assert key not in actual
+            actual[key]=proof["sha256"]
+        assert actual==expected and len(j["moves"])==r["source_files"]
+        for ref in j["references"]:
+            before=ref["before"]
+            assert ref["collection"] in ("series_watchlists","series_progress") and ref["cluster"] in (0,1)
+            if ref["collection"]=="series_progress":assert before["sid"]==a and ref["after"]=={"sid":b}
+            else:assert a in before["sids"] and ref["after"]=={"sids":replace_watchlist(before["sids"],a,b)}
         remaining=await verify_pending(dbs,j)
         for i,db in enumerate(dbs):
             ops=[UpdateOne({"_id":m["before"]["_id"],"sid":a},{"$set":m["after"]}) for m in remaining if m["cluster"]==i]
