@@ -1,0 +1,75 @@
+name: Apply approved yearless consolidation manifest
+on:
+  workflow_dispatch:
+    inputs:
+      approved_manifest:
+        description: SHA-256 of completed consolidation preview manifest
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: series-year-consolidation-apply
+  cancel-in-progress: false
+jobs:
+  apply:
+    if: github.ref == 'refs/heads/year-consolidation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: consolidation-preview
+          run-id: 48658121746
+          github-token: ${{ github.token }}
+          path: preview
+      - uses: actions/checkout@v4
+        with:
+          ref: 4df0ed22dd01b38c144c8b54f6eb6e63eb8f5ed8
+          path: metadata
+          persist-credentials: false
+      - run: python -m unittest discover -v -p 'test_*.py'
+      - run: python tools/apply_year_consolidation.py --validate-only
+      - name: Preflight metadata identity preservation
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from tools.apply_year_consolidation import load_manifest
+          from tools.reconcile_year_metadata import reconcile
+          fp,groups=load_manifest(Path("preview"))
+          seed=json.loads(Path("metadata/series-metadata.json").read_text())["entries"]
+          art=json.loads(Path("metadata/backdrops.json").read_text())
+          rows,images,changes=reconcile(seed,art,groups,{g["source"] for g in groups})
+          print("METADATA_PREFLIGHT",len(rows),len(images),len(changes))
+          PY
+      - name: Apply exact approved manifest
+        run: python tools/apply_year_consolidation.py
+        env:
+          APPROVED_MANIFEST: ${{ inputs.approved_manifest }}
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+      - name: Reconcile metadata after completed groups
+        run: python tools/reconcile_year_metadata.py
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: year-consolidation-result
+          path: |
+            year-apply/
+            metadata-reconciliation/
+          if-no-files-found: warn
+          retention-days: 90
