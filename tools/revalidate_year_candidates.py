@@ -12,7 +12,6 @@ from tools.identity_audit import TMDB
 from alias_integrity import analyze,ACTIVE_KEY
 from series_parse import parse_series
 from series_catalog import _strip_custom_promos
-from tools.singleton_audit import chunks
 from identity175 import sid
 
 VIDEO={"mkv","mp4","avi","webm","mov","m4v","mpg","mpeg","wmv","3gp","ts","flv"}
