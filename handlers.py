@@ -895,6 +895,20 @@ async def on_text(ctx: Ctx, client, m) -> None:
     if not m.from_user or m.from_user.id in ctx.banned:
         return
     uid, text = m.from_user.id, (m.text or "").strip()
+    if m.chat.type==ChatType.PRIVATE and ctx.is_admin(uid) and getattr(m,"reply_to_message",None):
+        from request_replies import prompt_key,deliver as deliver_request_reply
+        rep=m.reply_to_message
+        key=prompt_key(rep)
+        me=getattr(client,"me",None)
+        if key and me and getattr(getattr(rep,"from_user",None),"id",None)==getattr(me,"id",None):
+            if not text or len(text)>2000 or text.casefold() in ("cancel","stop"):
+                await m.reply_text("Reply cancelled or invalid. Nothing sent.");return
+            req=await ctx.store.get_request(key)
+            if not req or not req.get("open"):
+                await m.reply_text("Request no longer open.");return
+            sent,total=await deliver_request_reply(_send,client,req,text)
+            await m.reply_text(f"Reply delivered to {sent}/{total} requester(s). Request remains open.")
+            return
     if ctx.is_admin(uid) and m.chat.type == ChatType.PRIVATE:
         import anime
         if await anime.admin_reply(ctx, client, m): return
@@ -2028,7 +2042,9 @@ async def _admin_cb(ctx: Ctx, client, cb, head: str, arg: str) -> None:
         elif arg == "men":
             await ctx.set_setting("group_mention_only", not s.get("group_mention_only", False))
         elif arg == "sil":
-            await ctx.set_setting("group_silent_miss", not s.get("group_silent_miss", True))
+            from group_search import miss_mode
+            modes=("silent","smart","all")
+            await ctx.set_setting("group_miss_mode",modes[(modes.index(miss_mode(s))+1)%len(modes)])
         elif arg == "meta":
             await ctx.set_setting("group_metadata_enabled", not s.get("group_metadata_enabled", True))
         elif arg == "img":
@@ -2098,20 +2114,37 @@ async def _admin_cb(ctx: Ctx, client, cb, head: str, arg: str) -> None:
             await show(f"🗑️ <b>Request deleted by {escape(cb.from_user.first_name)}</b>")
             await cb.answer("Request deleted.")
         elif action == "rep":
-            admin_id = cb.from_user.id
-            if not ctx.is_admin(admin_id):
-                await cb.answer("Admins only.", show_alert=True)
-                return
-            ctx.pending_admin_reply[admin_id] = {"key": qkey, "at": time.monotonic()}
-            ok = await _send(client, admin_id,
-                             f"💬 <b>Replying to {len(req.get('users', []))} requester(s)</b> of <b>{escape(req['text'])}</b>.\n\n"
-                             "Type your message now and send it here. It will be delivered to them as an update on their request.\n"
-                             "Send the word <b>cancel</b> to cancel (this expires in 15 minutes).")
-            if ok:
-                await cb.answer("I sent you a private message. Type your reply there.", show_alert=True)
+            from request_replies import menu
+            t,rows=menu(qkey,req)
+            if await _send(client,cb.from_user.id,t,rows):
+                await cb.answer("Reply options sent to your private chat.")
             else:
-                ctx.pending_admin_reply.pop(admin_id, None)
-                await cb.answer("I can't message you privately yet. Open the bot, press Start, then press Reply again.", show_alert=True)
+                await cb.answer("Open the bot privately and press Start first.",show_alert=True)
+        elif action == "cancel":
+            if cb.message.chat.type!=ChatType.PRIVATE or cb.message.chat.id!=cb.from_user.id:
+                await cb.answer("Open the bot privately.",show_alert=True);return
+            await show("Reply cancelled. Request unchanged.")
+            await cb.answer()
+        elif action == "custom":
+            from request_replies import prompt
+            if cb.message.chat.type!=ChatType.PRIVATE or cb.message.chat.id!=cb.from_user.id:
+                await cb.answer("Open the bot privately.",show_alert=True);return
+            await _send_reply_prompt(client,cb.from_user.id,prompt(qkey))
+            await show("Reply to the new private prompt. Request unchanged.")
+            await cb.answer()
+        elif re.fullmatch(r"[pc][0-7]",action):
+            from request_replies import TEMPLATES,deliver,menu
+            if cb.message.chat.type!=ChatType.PRIVATE or cb.message.chat.id!=cb.from_user.id:
+                await cb.answer("Open the bot privately.",show_alert=True);return
+            idx=int(action[1]);label,body=TEMPLATES[idx]
+            if action.startswith("p"):
+                await show(f"<b>{escape(label)}</b>\n{escape(req['text'])}\n\n{escape(body)}",[[Btn("Send reply",f"ar:c{idx}:{qkey}"),Btn("Cancel",f"ar:cancel:{qkey}")]])
+                await cb.answer();return
+            # Disable the confirmation button before delivery to reduce accidental repeat sends.
+            await show("Sending reply…")
+            sent,total=await deliver(_send,client,req,body)
+            await show(f"Reply delivered to {sent}/{total} requester(s). Request remains open.")
+            await cb.answer()
         return
     elif head == "rqpg":
         page = int(arg) if arg.isdigit() else 0
