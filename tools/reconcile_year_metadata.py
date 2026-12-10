@@ -34,7 +34,7 @@ def main():
     spec=importlib.util.spec_from_file_location("expanded_series_metadata",seed.parent/"series_metadata.py")
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
     old=module.load(seed);old_art=json.loads(art.read_text())
-    if len(old)!=5000:raise ValueError("Expected complete 5000-title bundle")
+    if len(old) not in (5000,5003):raise ValueError("Expected complete original or targeted-enriched bundle")
     completed=set()
     for g in groups:
         a,b=g["source"],g["target"]
