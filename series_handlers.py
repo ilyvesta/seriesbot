@@ -177,6 +177,8 @@ async def search(ctx, client, show, uid: int, query: str, group: bool=False):
     search_query = clean_query or query
     ctx.stats.add("s")
     ctx.stats.add("search_group" if group else "search_private")
+    from search_experience import query_attributes
+    query_attributes(ctx,query)
     try: await catalog.bump_user_stat(uid,"searches")
     except Exception: pass
     # Exact full-title identity wins before interpreting a trailing number as an episode.
@@ -298,6 +300,8 @@ async def selection_search(ctx,show,uid,selection,group=False,started=None):
     title,season,episodes,year=selection;cat=ctx.series_catalog
     ctx.stats.add("s")
     ctx.stats.add("search_group" if group else "search_private")
+    from search_experience import query_attributes
+    query_attributes(ctx,title)
     try:await cat.bump_user_stat(uid,"searches")
     except Exception:pass
     rows=await cat.search_shows(title,300,0)
@@ -1524,6 +1528,7 @@ async def callback(ctx,client,cb,head,arg):
             fs=await ctx.series_catalog.show_files(arg); rows=[[Btn(f"{_season_label(f.season)} pack · {_quality(f)} · {f.size//1048576} MB"[:60],f"ss:file:{f.uid}")] for f in fs if f.kind=="pack"]
             rows.append([Btn("Back","ss:show:"+arg)]); await edit("<b>Season and series packs</b>",rows); await cb.answer(); return True
         if head=="file":
+            ctx.stats.add("file_tap_group" if is_group_msg else "file_tap_private")
             f=await ctx.series_catalog.get_file(arg)
             if not f: await cb.answer("That file is no longer indexed.",show_alert=True); return True
             if getattr(getattr(msg,"chat",None),"type",None) in ("group","supergroup") or getattr(getattr(msg,"chat",None),"id",0)<0:
@@ -1532,8 +1537,10 @@ async def callback(ctx,client,cb,head,arg):
                 import handlers
                 if not await handlers.missing_channels(ctx,client,uid):
                     if await deliver_file(ctx,client,uid,f,quiet=True):
+                        ctx.stats.add("group_delivery_direct")
                         await cb.answer("File sent to your DM ✅"); return True
                 username=(getattr(ctx,"bot_username","") or "").lstrip("@")
+                ctx.stats.add("group_delivery_handover")
                 await cb.answer(url=f"https://t.me/{username}?start=s_{f.uid}")
                 return True
             await cb.answer("Sending file…")
@@ -1649,6 +1656,7 @@ async def notify_followers(ctx,client,f):
                 await client.send_message(uid,f"Your requested series item <b>{_e(req.get('text',''))}</b> has been added to the library.",parse_mode=ParseMode.HTML)
             except Exception: pass
         await ctx.store.close_request(req["key"])
+        ctx.stats.add("request_fulfilled")
 
 _REPARSE_FIELDS=("kind","season","episodes","absolute","ep_title","special","special_label","part",
                  "resolution","source","codec","languages","group","tags","ext")
