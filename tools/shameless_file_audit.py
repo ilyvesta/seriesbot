@@ -19,11 +19,17 @@ def tv(path):
 def main():
     dbs=[MongoClient(os.environ[k],serverSelectionTimeoutMS=15000,socketTimeoutMS=120000)[os.getenv(n) or os.getenv("SERIES_DB") or "seriesbot"] for k,n in (("SERIES_MONGO_URI","SERIES_DB"),("SERIES_MONGO_URI_2","SERIES_DB_2"))]
     tm=TMDB(os.environ["TMDB_READ_TOKEN"],100)
-    rows=tm.search("Shameless") or []
-    us=[r for r in rows if year(r.get("first_air_date"))=="2011" and "US" in r.get("origin_country",[])]
-    uk=[r for r in rows if year(r.get("first_air_date"))=="2004" and "GB" in r.get("origin_country",[])]
-    if len(us)!=1 or len(uk)!=1:raise RuntimeError("Ambiguous provider identities")
-    us,uk=us[0],uk[0]
+    def production(premiere,country):
+        matches={}
+        for page in range(1,9):
+            data=tm.get("search/tv",{"query":"Shameless","first_air_date_year":premiere,"language":"en-US","include_adult":"false","page":page})
+            if data.get("total_pages",1)>8:raise RuntimeError("Too many year-filtered provider pages")
+            for row in data.get("results",[]):
+                if normalize(row.get("name"))=="shameless" and year(row.get("first_air_date"))==str(premiere) and country in (row.get("origin_country") or []):matches[row["id"]]=row
+            if page>=data.get("total_pages",1):break
+        if len(matches)!=1:raise RuntimeError(f"Nonunique {premiere} {country} provider identity: {len(matches)} matches")
+        return next(iter(matches.values()))
+    us=production(2011,"US");uk=production(2004,"GB")
     candidates=[r["show"] for r in tv("search/shows?q=Shameless") if normalize(r["show"].get("name"))=="shameless"]
     maze=[r for r in candidates if year(r.get("premiered"))=="2011" and ((r.get("network") or {}).get("country") or {}).get("code")=="US"]
     if len(maze)!=1:raise RuntimeError("TVmaze US identity not unique")
