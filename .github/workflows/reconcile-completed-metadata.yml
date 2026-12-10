@@ -1,4 +1,4 @@
-name: Reconcile completed repairs and enrich verified targeted shows
+name: Finish protected repairs and reconcile verified metadata
 on:
   push:
     branches: [year-consolidation]
@@ -31,11 +31,62 @@ jobs:
         with:
           ref: metadata-v179
           path: metadata
+      - uses: actions/download-artifact@v4
+        with:
+          name: year-revalidation
+          run-id: 48641919457
+          github-token: ${{ github.token }}
+          path: audit
+      - uses: actions/download-artifact@v4
+        with:
+          name: protected-year-review
+          run-id: 48676651727
+          github-token: ${{ github.token }}
+          path: protected-review
       - name: Check preceding migration status
+        id: preceding
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh run view 48675996043 --repo ilyvesta/seriesbot --json status,conclusion
+          status="$(gh run view 48675996043 --repo ilyvesta/seriesbot --json conclusion --jq .conclusion)"
+          echo "Preceding migration: $status"
+          if [ "$status" = success ]; then echo "proceed=true" >> "$GITHUB_OUTPUT"; else echo "proceed=false" >> "$GITHUB_OUTPUT"; fi
+      - name: Validate protected repair logic and metadata identity compatibility
+        if: steps.preceding.outputs.proceed == 'true'
+        run: |
+          python -m compileall -q tools/apply_protected_years.py
+          python -m unittest -v test_protected_years test_year_consolidation
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from tools.apply_protected_years import registry
+          from tools.reconcile_year_metadata import reconcile
+          fp, candidates=registry()
+          groups=[{"source":r["source_sid"],"target":r["target_sid"],"tmdb":r["tmdb_id"],"target_show":[0,next(d for d in r["identities"] if d["_id"]==r["target_sid"])]} for r in candidates]
+          seed=json.loads(Path("metadata/series-metadata.json").read_text())["entries"]
+          art=json.loads(Path("metadata/backdrops.json").read_text())
+          rows,images,changes=reconcile(seed,art,groups,{g["source"] for g in groups})
+          print("PROTECTED_METADATA_PREFLIGHT",len(rows),len(images),len(changes))
+          PY
+      - name: Verify write permissions and recheck protected identities
+        if: steps.preceding.outputs.proceed == 'true'
+        run: |
+          python tools/workflow_write_preflight.py
+          python tools/apply_protected_years.py --preview
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI || secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI_2 || secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+      - name: Apply only 15 reviewed protected identities
+        if: steps.preceding.outputs.proceed == 'true'
+        run: python tools/apply_protected_years.py
+        env:
+          APPROVE_PROTECTED: verified-reviewed-15
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI || secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI_2 || secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
       - name: Reconcile verified completed journal groups
         run: python tools/reconcile_year_metadata.py
         env:
