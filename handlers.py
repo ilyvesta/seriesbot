@@ -909,6 +909,7 @@ async def on_text(ctx: Ctx, client, m) -> None:
             if not req or not req.get("open"):
                 await m.reply_text("Request no longer open.");return
             sent,total=await deliver_request_reply(_send,client,req,text)
+            ctx.stats.add("request_reply_sent",sent);ctx.stats.add("request_reply_attempted",total)
             await m.reply_text(f"Reply delivered to {sent}/{total} requester(s). Request remains open.")
             return
     if ctx.is_admin(uid) and m.chat.type == ChatType.PRIVATE:
@@ -2112,6 +2113,7 @@ async def _admin_cb(ctx: Ctx, client, cb, head: str, arg: str) -> None:
             return
         if action == "done":
             await ctx.store.close_request(qkey)
+            ctx.stats.add("request_fulfilled")
             film_name = req["text"]
             for u in req.get("users", []):
                 await _send(client, u, f"🎬 <b>Good news!</b> Your requested title <b>{escape(film_name)}</b> has been added to the library! You can search and stream/download it now.")
@@ -2153,6 +2155,7 @@ async def _admin_cb(ctx: Ctx, client, cb, head: str, arg: str) -> None:
             # Disable the confirmation button before delivery to reduce accidental repeat sends.
             await show("Sending reply…")
             sent,total=await deliver(_send,client,req,body)
+            ctx.stats.add("request_reply_sent",sent);ctx.stats.add("request_reply_attempted",total)
             await show(f"Reply delivered to {sent}/{total} requester(s). Request remains open.")
             await cb.answer()
         return
@@ -4731,6 +4734,7 @@ async def requests_job(ctx: Ctx, client, every: int = 600) -> None:
                         except Exception:
                             pass                              # blocked the bot, etc.
                     await ctx.store.close_request(req["key"])
+                    ctx.stats.add("request_fulfilled")
         except Exception:
             log.exception("requests job failed")
 
