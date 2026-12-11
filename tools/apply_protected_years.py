@@ -32,7 +32,12 @@ SPACING_GROUPS={
 }
 def spacing_candidate(r):
     return r.get("status")=="verified_spacing_candidate" and SPACING_GROUPS.get(frozenset((r["source_sid"],r["target_sid"])))==r["tmdb_id"]
+RELEASE_PAIRS={("d0131aa573fc","68154c439e64"),("efb23dac6117","ec78e11da3aa")}
+def release_candidate(r):
+    return r.get("status")=="verified_release_pair" and (r["source_sid"],r["target_sid"]) in RELEASE_PAIRS and type(r["tmdb_id"]) is int and r["tmdb_id"]>0
+
 def journal_key(r):
+    if release_candidate(r):return "releasepair179:"+r["source_sid"]
     if r.get("status")=="explicit_office_variants":
         assert (r["source_sid"],r["target_sid"],r["tmdb_id"])==("847e9dc09f9f","52b9baa5fc35",2316)
         return "officevariant179:"+r["source_sid"]
@@ -155,6 +160,8 @@ async def prepare(dbs,r):
     if s.get("manual_title") or t.get("manual_title") or s.get("year") is not None or canonical_sid(s["title"],None)!=a or canonical_sid(t["title"],t.get("year"))!=b:return "identity_changed",None
     if spacing_candidate(r):
         if t.get("year") is not None or normalize(s["title"]).replace(" ","")!=normalize(t["title"]).replace(" ",""):return "spacing_identity_changed",None
+    elif release_candidate(r):
+        if t.get("year") is not None:return "release_identity_changed",None
     elif type(t.get("year")) is not int or normalize(s["title"])!=normalize(t["title"]):return "identity_changed",None
     expected={(p["cluster"],p["uid"]):p["sha256"] for pp in r["snapshot"].values() for p in pp}
     files=await rows_for(dbs,"series_files",{"sid":{"$in":list(ids)}})
