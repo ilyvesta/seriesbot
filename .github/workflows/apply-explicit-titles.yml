@@ -2,7 +2,7 @@ name: Repair explicit remaining series identities
 on:
   push:
     branches: [year-consolidation]
-    paths: ['.github/workflows/apply-explicit-titles.yml']
+    paths: ['.github/workflows/apply-explicit-titles.yml', 'tools/apply_explicit_titles.py']
   workflow_dispatch:
 permissions:
   contents: read
