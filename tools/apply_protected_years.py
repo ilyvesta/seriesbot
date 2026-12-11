@@ -52,6 +52,27 @@ GRAPH_EXACT_RELEASE_PAIRS={
     ("79a9241ed30a","e27f847b03a4"):(6,2019,71915),
     ("c4529c9b6873","042d210a4455"):(34,2016,None),
 }
+# Explicit high-demand cohorts: (source count, source year, target year,
+# provider premiere year, provider ID, maximum target files).
+POPULAR_COHORT_PAIRS={
+    ("ccc30bae7534","048c610c5f10"):(2,2021,None,2021,125935,1000),
+    ("fa64dffaf7aa","70ec68b7cb25"):(26,None,None,2010,15260,1000),
+    ("2ec293876412","70ec68b7cb25"):(170,2008,None,2010,15260,1000),
+    ("b889197abe2a","bac004a7e815"):(142,None,None,2005,1416,2500),
+    ("c2f8e616921e","bac004a7e815"):(36,None,None,2005,1416,2500),
+    ("16c53e607433","a54f5d452c4b"):(1,2021,None,2018,76331,1000),
+    ("71dc78274387","7825c59268fa"):(2,None,2011,2011,1413,1000),
+    ("edc1fb6fcef2","55fabe70e50a"):(1,None,2017,2017,69740,1000),
+    ("0f6f7604b6f6","55fabe70e50a"):(1,None,2017,2017,69740,1000),
+    ("b390f8a61eef","55fabe70e50a"):(1,None,2017,2017,69740,1000),
+    ("07d7fda1191b","55fabe70e50a"):(1,None,2017,2017,69740,1000),
+    ("8bc33208d723","55fabe70e50a"):(1,None,2017,2017,69740,1000),
+    ("0b5b5aab25f8","55fabe70e50a"):(1,None,2017,2017,69740,1000),
+    ("e1cdaa5cab04","55fabe70e50a"):(1,None,2017,2017,69740,1000),
+    ("f26f09952874","55fabe70e50a"):(1,None,2017,2017,69740,1000),
+    ("fbe6ffd851e3","55fabe70e50a"):(1,None,2017,2017,69740,1000),
+    ("05fbf93966f9","55fabe70e50a"):(1,None,2017,2017,69740,1000),
+}
 def graph_candidate(r):
     # This path accepts only frozen manifests from the independent graph
     # verifier. All file preimages, exact identities and the provider proof
@@ -60,15 +81,19 @@ def graph_candidate(r):
     a,b=r.get("source_sid"),r.get("target_sid")
     if a==b or not all(isinstance(x,str) and len(x)==12 and all(c in "0123456789abcdef" for c in x) for x in (a,b)):return False
     if type(r.get("tmdb_id")) is not int or r["tmdb_id"]<=0:return False
-    if r.get("method")=="reviewed_complete_release_match":
+    popular=r.get("method")=="reviewed_popular_cohort"
+    scope=POPULAR_COHORT_PAIRS.get((a,b)) if popular else None
+    if popular:
+        if not scope or (r.get("source_files"),r.get("source_year"),r.get("target_year"),r.get("premiere_year"),r["tmdb_id"])!=scope[:5]:return False
+    elif r.get("method")=="reviewed_complete_release_match":
         expected=GRAPH_EXACT_RELEASE_PAIRS.get((a,b))
         if not expected or (r.get("source_files"),r.get("premiere_year"))!=expected[:2] or (expected[2] is not None and r["tmdb_id"]!=expected[2]):return False
         if r.get("source_individual_matches")!=r.get("source_files"):return False
     elif r.get("method") not in ("all_source_evidence","unique_production_dual_anchors"):return False
     n=r.get("source_files")
     if type(n) is not int or not 1<=n<=250:return False
-    if type(r.get("target_files")) is not int or not 1<=r["target_files"]<=1500:return False
-    if r.get("source_year") is not None and r.get("source_year")!=r.get("premiere_year"):return False
+    if type(r.get("target_files")) is not int or not 1<=r["target_files"]<=(scope[5] if popular else 1500):return False
+    if not popular and r.get("source_year") is not None and r.get("source_year")!=r.get("premiere_year"):return False
     if r.get("target_year") is not None and r.get("target_year")!=r.get("premiere_year"):return False
     if not r.get("source_title") or not r.get("target_title") or r.get("source_covered")!=n:return False
     if type(r.get("target_anchor_slots")) is not int or r["target_anchor_slots"]<2:return False
