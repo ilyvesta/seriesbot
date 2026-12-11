@@ -233,7 +233,7 @@ async def search(ctx, client, show, uid: int, query: str, group: bool=False):
         if sent:
             now=time.monotonic(); ctx.series_sessions={k:v for k,v in ctx.series_sessions.items() if v.get("until",0)>now}
             if len(ctx.series_sessions)>=400: ctx.series_sessions.pop(next(iter(ctx.series_sessions)),None)
-            ctx.series_sessions[(sent.chat.id,sent.id)]={"origin":"direct","owner":uid,"group":bool(group),"research_result":True,"until":now+1800,"series_card":bool(getattr(t,"poster",None) and getattr(sent,"photo",None))}
+            ctx.series_sessions[(sent.chat.id,sent.id)]={"origin":"direct","owner":uid,"group":bool(group),"research_result":True,"until":now+1800,"series_card":bool(getattr(t,"poster",None) and getattr(sent,"photo",None)),"card_sid":getattr(t,"sid",None),"card_photo":getattr(t,"poster",None)}
             ctx.watch(sent.chat.id,sent.id,await _result_ttl(ctx,group))
         from search_experience import result
         missing=any((b.data or "").startswith(("ss:reqep:","ss:reqseason:")) for row in r for b in row) and not any((b.data or "").startswith("ss:file:") for row in r for b in row)
@@ -1023,6 +1023,18 @@ _GROUP_NAV_HEADS = {
 }
 
 
+# Only subviews whose callback explicitly names the same series may retain
+# that series artwork. Lists, preferences, and unrelated titles never inherit it.
+_CARD_SUBVIEWS={"res","respage","goto","range","continue","ep","jumpep","missing","missall","packs","specials","subs","subspage","movies"}
+
+def _card_edit_intent(state,head,arg,text,photo):
+    if not state or not state.get("series_card") or not photo:return False
+    sid=state.get("card_sid")
+    if not sid:return False
+    if hasattr(text,"poster"):
+        return bool(text.poster and getattr(text,"sid",None)==sid and text.poster==state.get("card_photo"))
+    return head in _CARD_SUBVIEWS and str(arg).split(":",1)[0]==sid
+
 @_timed("callback")
 async def callback(ctx,client,cb,head,arg):
     msg=cb.message; uid=cb.from_user.id
@@ -1037,18 +1049,28 @@ async def callback(ctx,client,cb,head,arg):
             # alone fails on photos, leaving every button on Discover inert.
             # Non-card navigation must not retain a previous series poster.
             from series_metadata import SeriesCard
-            if not hasattr(text,"poster") and getattr(msg,"photo",None) and state_cur and state_cur.get("series_card"):
+            keep_photo=_card_edit_intent(state_cur,head,arg,text,getattr(msg,"photo",None)) and not new_photo and len(text)<=850
+            if not keep_photo and not hasattr(text,"poster") and getattr(msg,"photo",None) and state_cur and state_cur.get("series_card"):
                 text=SeriesCard(text,new_photo)
-            res = await edit_of(msg, new_photo=new_photo)(text, rows)
+            res = await edit_of(msg, new_photo=new_photo,keep_photo=keep_photo)(text, rows)
             target_msg = res if getattr(res, "id", None) else msg
             ttl=await _result_ttl(ctx, is_group_msg)
             sessions = getattr(ctx,"series_sessions",{})
-            old_state=sessions.get((msg.chat.id,msg.id))
-            if old_state:
-                if hasattr(text,"poster"):old_state["series_card"]=bool(text.poster and getattr(target_msg,"photo",None))
+            old_key=(msg.chat.id,msg.id)
+            old_state=sessions.get(old_key)
+            if old_state is None and hasattr(text,"poster") and text.poster and getattr(text,"sid",None):
+                old_state={"origin":"direct","owner":uid,"group":is_group_msg}
+                sessions[old_key]=old_state
+            if old_state is not None:
+                if not keep_photo and hasattr(text,"poster"):
+                    old_state["series_card"]=bool(text.poster and getattr(target_msg,"photo",None) and getattr(text,"sid",None))
+                    old_state["card_sid"]=getattr(text,"sid",None) if old_state["series_card"] else None
+                    old_state["card_photo"]=text.poster if old_state["series_card"] else None
                 old_state["until"]=time.monotonic()+max(1800,ttl*60+60)
                 if target_msg.id != msg.id:
                     sessions[(target_msg.chat.id, target_msg.id)] = old_state
+                    sessions.pop(old_key,None)
+                    getattr(ctx,"expiry",{}).pop(old_key,None)
             ctx.watch(target_msg.chat.id,target_msg.id,ttl)
         except Exception:
             log.exception("series screen edit failed")
@@ -3823,6 +3845,8 @@ async def open_show_by_id(ctx, show, uid: int, sid: str, season=None, resolution
         ctx.series_sessions[(sent.chat.id, sent.id)] = {
             "origin": "direct",
             "series_card": bool(getattr(t,"poster",None) and getattr(sent,"photo",None)),
+            "card_sid": getattr(t,"sid",None),
+            "card_photo": getattr(t,"poster",None),
             "owner": uid,
             "group": False,
             "until": now + 1800,
