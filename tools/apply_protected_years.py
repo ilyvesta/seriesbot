@@ -82,6 +82,13 @@ VIEWERSHIP_PAIRS={
     ("ff28fd5efcc4","127421cf6288"):(65,None,2022,2022,131488,1500),
     ("c3ed0ebc2fef","ed3eb25d5754"):(8,2025,None,2024,246246,1500),
 }
+FINAL_CLASSIC_PAIRS={
+    ("fa3b5c593533","57d3672c99bc"):(34,1960,1959,1959,6357,250),
+    ("ba42d1081087","57d3672c99bc"):(33,1961,1959,1959,6357,250),
+    ("954c1532b152","57d3672c99bc"):(22,1962,1959,1959,6357,250),
+    ("fe6f473551dc","57d3672c99bc"):(31,1963,1959,1959,6357,250),
+    ("9e15b243050b","57d3672c99bc"):(23,1964,1959,1959,6357,250),
+}
 def graph_candidate(r):
     # This path accepts only frozen manifests from the independent graph
     # verifier. All file preimages, exact identities and the provider proof
@@ -91,7 +98,7 @@ def graph_candidate(r):
     if a==b or not all(isinstance(x,str) and len(x)==12 and all(c in "0123456789abcdef" for c in x) for x in (a,b)):return False
     if type(r.get("tmdb_id")) is not int or r["tmdb_id"]<=0:return False
     popular=r.get("method")=="reviewed_popular_cohort"
-    scope=(POPULAR_COHORT_PAIRS|POPULAR_EXTRA_PAIRS|VIEWERSHIP_PAIRS).get((a,b)) if popular else None
+    scope=(POPULAR_COHORT_PAIRS|POPULAR_EXTRA_PAIRS|VIEWERSHIP_PAIRS|FINAL_CLASSIC_PAIRS).get((a,b)) if popular else None
     if popular:
         if not scope or (r.get("source_files"),r.get("source_year"),r.get("target_year"),r.get("premiere_year"),r["tmdb_id"])!=scope[:5]:return False
     elif r.get("method")=="reviewed_complete_release_match":
