@@ -33,6 +33,9 @@ SPACING_GROUPS={
 def spacing_candidate(r):
     return r.get("status")=="verified_spacing_candidate" and SPACING_GROUPS.get(frozenset((r["source_sid"],r["target_sid"])))==r["tmdb_id"]
 def journal_key(r):
+    if r.get("status")=="explicit_office_variants":
+        assert (r["source_sid"],r["target_sid"],r["tmdb_id"])==("847e9dc09f9f","52b9baa5fc35",2316)
+        return "officevariant179:"+r["source_sid"]
     return ("spacing179:" if spacing_candidate(r) else PREFIX)+r["source_sid"]
 
 DIGEST_PAIRS={("7277b0a4d98d","227d07f81369"),("6721e6965f82","804fc9db678b")}
