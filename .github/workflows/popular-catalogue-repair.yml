@@ -1,0 +1,86 @@
+name: Demand-prioritized catalogue repair
+on:
+  push:
+    branches: [year-consolidation]
+    paths: ['.github/workflows/popular-catalogue-repair.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  priority-queue:
+    if: github.ref == 'refs/heads/year-consolidation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 48847469576
+          github-token: ${{ github.token }}
+          pattern: catalogue-graph-*
+          path: graph-input
+      - name: Rank live demand and inspect top 100 identities
+        run: python tools/popular_catalogue_queue.py
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: popular-catalogue-queue
+          path: popular-queue/
+          if-no-files-found: error
+  reviewed-repair:
+    if: github.ref == 'refs/heads/year-consolidation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    concurrency:
+      group: series-year-consolidation-apply
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - uses: actions/checkout@v4
+        with:
+          ref: 90ca3b88211167f2a70acd43ef0a00434100ad9f
+          path: metadata
+      - name: Verify scoped manifests and prior recovery safeguards
+        run: |
+          python -m compileall -q tools/popular_catalogue_queue.py tools/apply_popular_cohorts.py tools/apply_protected_years.py
+          python -m unittest -v test_protected_years test_year_consolidation
+          python - <<'PY'
+          from tools.apply_protected_years import POPULAR_COHORT_PAIRS,graph_candidate
+          from tools.apply_popular_cohorts import RULES,OZARK,SPECIALS
+          assert len(POPULAR_COHORT_PAIRS)==17
+          assert sum(x[0] for x in POPULAR_COHORT_PAIRS.values())==389
+          assert set(RULES)=={a for a,b in POPULAR_COHORT_PAIRS}
+          assert len(OZARK)==10 and len(SPECIALS)==14
+          r=dict(status="graph_verified_v1",source_sid="2ec293876412",target_sid="70ec68b7cb25",tmdb_id=15260,source_files=170,target_files=541,source_title="Adventure Time",target_title="Adventure Time",source_year=2008,target_year=None,premiere_year=2010,source_covered=170,source_anchor_slots=120,target_anchor_slots=10,method="reviewed_popular_cohort")
+          assert graph_candidate(r)
+          assert not graph_candidate(dict(r,tmdb_id=123))
+          assert not graph_candidate(dict(r,source_year=2009))
+          assert not graph_candidate(dict(r,source_covered=169))
+          assert not graph_candidate(dict(r,method="all_source_evidence"))
+          PY
+      - name: Recheck provider and release evidence, then apply safe groups
+        run: python tools/apply_popular_cohorts.py
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MONGO_MAINTENANCE_URI || secrets.SERIES_MAINTENANCE_MONGO_URI || secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI_2 || secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+          TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: popular-repair-results
+          path: popular-repair/
