@@ -108,3 +108,31 @@ class HandlerFlows(unittest.IsolatedAsyncioTestCase):
         msg.react.assert_not_awaited()
         self.assertEqual(counts["reaction_sent"],3)
         _recent.clear()
+
+    async def test_retired_progress_features_do_not_read_or_write_progress(self):
+        from series_handlers import show_screen,season_screen,deliver_file,callback
+        from ui import home_screen
+        _,home=home_screen({},"User",2)
+        self.assertNotIn("ss:discover:activity",[b.data for row in home for b in row])
+        self.assertIn("ml",[b.data for row in home for b in row])
+        fs=[N(show="Example",year=2024,season=1,kind="episode",episodes=[1],ext="mkv",resolution=q,special=False) for q in ("720p","1080p")]
+        other=N(show="Example",year=2024,season=2,kind="episode",episodes=[1],ext="mkv",resolution="720p",special=False)
+        cat=N(show_movies=AsyncMock(return_value=[]),watchlist=AsyncMock(return_value=[]),get_progress=AsyncMock(side_effect=AssertionError("Progress read")),save_progress=AsyncMock(side_effect=AssertionError("Progress write")),bump_hit=AsyncMock(),bump_user_stat=AsyncMock())
+        ctx=N(series_catalog=cat,is_admin=lambda u:False,settings=AsyncMock(return_value={}),stats=N(add=lambda *a:None),series_sessions={},expiry={},watch=lambda *a:None)
+        with patch("series_handlers._show_files",AsyncMock(side_effect=lambda c,sid,season=None:fs if season is not None else fs+[other])),patch("series_handlers._show_seasons",AsyncMock(return_value=[1,2])),patch("series_metadata.decorate",AsyncMock(side_effect=lambda c,sid,uid,t,r,g=False:(t,r))):
+            for _,rows in (await show_screen(ctx,"example",uid=1),await season_screen(ctx,"example",1,uid=1)):
+                self.assertFalse(any((b.data or "").startswith("ss:continue:") for row in rows for b in row))
+                self.assertIn("ss:save:example",[b.data for row in rows for b in row])
+            with patch("series_handlers._show_files",AsyncMock(return_value=fs[:1])),patch("series_handlers.resolution_screen",AsyncMock(return_value=("Episodes",[]))):
+                _,rows=await season_screen(ctx,"example",1,uid=1)
+                self.assertIn("ss:save:example",[b.data for row in rows for b in row])
+        f=N(name="Example S01E01.mkv",caption="",show="Example",sid="example",uid="file",channel=-1001,message_id=1,episodes=[1],season=1,resolution="720p",tags=[],languages=[])
+        client=N(copy_message=AsyncMock(return_value=N(id=12)))
+        self.assertTrue(await deliver_file(ctx,client,1,f))
+        cat.get_progress.assert_not_awaited()
+        cat.save_progress.assert_not_awaited()
+        cat.bump_user_stat.assert_awaited_once_with(1,"downloads")
+        cb=N(message=N(chat=N(id=1,type="private"),id=20,photo=None),from_user=N(id=1),answer=AsyncMock())
+        self.assertTrue(await callback(ctx,client,cb,"continue","example"))
+        self.assertTrue(await callback(ctx,client,cb,"discover","activity"))
+        self.assertEqual(cb.answer.await_count,2)
