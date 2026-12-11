@@ -1,0 +1,55 @@
+name: Resolve remaining corroborated catalogue identities
+on:
+  push:
+    branches: [year-consolidation]
+    paths: ['.github/workflows/residual-identity-repairs.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: series-year-consolidation-apply
+  cancel-in-progress: false
+jobs:
+  repair:
+    if: github.ref == 'refs/heads/year-consolidation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - uses: actions/checkout@v4
+        with:
+          ref: metadata-v179
+          path: metadata
+      - name: Verify repair safeguards before writes
+        run: |
+          python -m compileall -q tools/apply_residual_releases.py tools/apply_corroborated_spacing.py
+          python -m unittest -v test_protected_years test_year_consolidation
+          python - <<'PY'
+          from tools.apply_residual_releases import full_title
+          from tools.apply_corroborated_spacing import episode_label
+          assert full_title("Shameless 2x10 A Great Cause.mkv") == "agreatcause"
+          assert full_title("The Office S04E01+E02 Fun Run.mp4") == "funrun"
+          assert not full_title("The.Office.S05E01.1080p.BluRay.x265-RARBG.mp4")
+          assert episode_label("Beavis.and.Butthead.S00E01.Frog.Baseball.mkv") == "frogbaseball"
+          PY
+      - name: Recover corroborated residual releases
+        run: python tools/apply_residual_releases.py
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI || secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI_2 || secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+          TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
+      - name: Recheck held spelling pairs
+        if: success()
+        run: python tools/apply_corroborated_spacing.py
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI || secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI_2 || secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+          TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
