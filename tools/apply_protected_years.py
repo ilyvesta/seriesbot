@@ -73,6 +73,10 @@ POPULAR_COHORT_PAIRS={
     ("fbe6ffd851e3","55fabe70e50a"):(1,None,2017,2017,69740,1000),
     ("05fbf93966f9","55fabe70e50a"):(1,None,2017,2017,69740,1000),
 }
+POPULAR_EXTRA_PAIRS={
+    ("1e80ae8a78f8","b33c5a4a9989"):(6,None,None,2011,1399,1500),
+    ("ba0b4345c5d6","bac004a7e815"):(1,None,None,2005,1416,2500),
+}
 def graph_candidate(r):
     # This path accepts only frozen manifests from the independent graph
     # verifier. All file preimages, exact identities and the provider proof
@@ -82,7 +86,7 @@ def graph_candidate(r):
     if a==b or not all(isinstance(x,str) and len(x)==12 and all(c in "0123456789abcdef" for c in x) for x in (a,b)):return False
     if type(r.get("tmdb_id")) is not int or r["tmdb_id"]<=0:return False
     popular=r.get("method")=="reviewed_popular_cohort"
-    scope=POPULAR_COHORT_PAIRS.get((a,b)) if popular else None
+    scope=(POPULAR_COHORT_PAIRS|POPULAR_EXTRA_PAIRS).get((a,b)) if popular else None
     if popular:
         if not scope or (r.get("source_files"),r.get("source_year"),r.get("target_year"),r.get("premiere_year"),r["tmdb_id"])!=scope[:5]:return False
     elif r.get("method")=="reviewed_complete_release_match":
@@ -112,7 +116,7 @@ def journal_key(r):
 DIGEST_PAIRS={("7277b0a4d98d","227d07f81369"),("6721e6965f82","804fc9db678b")}
 FINAL_PAIRS={("2ec293876412","70ec68b7cb25"),("4e395aebaa92","8a997b3e24bf"),("c72e4f3f357b","c2fdb605f8f0"),("441e59d6fdfb","3bc2bd56ffda")}
 TARGET_DIGEST_PAIR=("c72e4f3f357b","c2fdb605f8f0")
-POPULAR_TARGET_DIGEST_PAIRS={("c2f8e616921e","bac004a7e815"),("b889197abe2a","bac004a7e815")}
+POPULAR_TARGET_DIGEST_PAIRS={("c2f8e616921e","bac004a7e815"),("b889197abe2a","bac004a7e815"),("ba0b4345c5d6","bac004a7e815")}
 FINAL_DIGEST_PAIRS={TARGET_DIGEST_PAIR,*POPULAR_TARGET_DIGEST_PAIRS,("441e59d6fdfb","3bc2bd56ffda")}
 def has_digest(a,b):return (a,b) in DIGEST_PAIRS|FINAL_DIGEST_PAIRS
 
