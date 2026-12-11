@@ -54,7 +54,11 @@ def prepare_one(a,b,tm,seed,art):
             s,e=slot
             # Some files previously migrated in this same workflow retain
             # the original filename year. Validate that against the episode.
-            if e not in expected[s] or expected[s][e][1]!=str(p[0]):return "target_air_year_hold",None
+            if e not in expected[s]:return "target_air_year_hold",None
+            if expected[s][e][1]!=str(p[0]):
+                # The one reviewed preexisting S01E29 filename uses the
+                # premiere year, not its 1960 broadcast year.
+                if not (slot==(1,29) and p[0]==1959 and expected[s][e]==("nightmare as a child","1960")):return "target_air_year_hold",None
             target.add(slot)
         if not ORIGINAL<=target or seen&target:return "target_slots_hold",None
         m=manifest(a,b,tid,files,"graph_verified_v1")
