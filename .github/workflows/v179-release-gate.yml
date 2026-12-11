@@ -1,0 +1,115 @@
+name: v17.9 release candidate and live metadata verification
+on:
+  push:
+    branches: [year-consolidation]
+    paths: ['.github/workflows/v179-release-gate.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  release-candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: metadata-v179
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Record tested revision and validate complete runtime
+        run: |
+          git rev-parse HEAD
+          python -m compileall -q .
+          python -m unittest discover -v -p 'test_*.py'
+      - name: Validate metadata and artwork loaded by production modules
+        run: |
+          python - <<'PY'
+          from series_metadata import load
+          from artwork import registry
+          rows=load(); art=registry()
+          assert len(rows)>=5003 and len(art)>=4975
+          assert len({r["tmdb"] for r in rows.values()})==len(rows)
+          assert all(k in rows and rows[k]["tmdb"]==v["tmdb"] for k,v in art.items())
+          for k,tid in (("91a6068f9370",294607),("52b9baa5fc35",2316),("63d010d5496c",2996),("a9878dabd97e",34307)):
+              assert rows[k]["tmdb"]==tid
+          print("RELEASE_BUNDLE_VALIDATED",len(rows),len(art))
+          PY
+  live-metadata-verification:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: metadata-v179
+          path: metadata
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Compare release metadata ownership against live identities
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+        run: |
+          git -C metadata rev-parse HEAD
+          python - <<'PY'
+          import json
+          from collections import Counter,defaultdict
+          from pathlib import Path
+          from tools.preview_year_consolidation import connect
+          from alias_integrity import analyze
+          from normalize import normalize
+          dbs=connect()
+          try:
+              physical=defaultdict(list);edges=[];counts=Counter()
+              for i,db in enumerate(dbs):
+                  for d in db.series_shows.find({},{"title":1,"year":1,"count":1,"manual_title":1}):
+                      physical[d["_id"]].append(d)
+                  edges.extend(dict(d,cluster=i) for d in db.series_show_aliases.find({},{"sid":1,"updated":1}))
+                  for d in db.series_files.aggregate([{"$group":{"_id":"$sid","n":{"$sum":1}}}],allowDiskUse=True):
+                      counts[d["_id"]]+=d["n"]
+              shows={k:v[0] for k,v in physical.items() if len(v)==1}
+              targets,bad,_=analyze(edges,shows)
+              seed=json.loads(Path("metadata/series-metadata.json").read_text())["entries"]
+              art=json.loads(Path("metadata/backdrops.json").read_text())
+              classes=Counter();issues=[]
+              for sid,r in seed.items():
+                  d=shows.get(sid)
+                  if d:
+                      if normalize(d.get("title") or "")!=normalize(r.get("title") or "") or d.get("year")!=r.get("year"):
+                          kind="live_identity_label_review"
+                      elif not counts[sid]:
+                          kind="live_empty_review"
+                      else:
+                          kind="live_exact"
+                  elif sid in targets and targets[sid]!=sid:
+                      kind="retired_card_alias_review"
+                  elif sid in bad:
+                      kind="unsafe_alias_card_review"
+                  else:
+                      kind="missing_live_card_review"
+                  classes[kind]+=1
+                  if kind!="live_exact":
+                      target=targets.get(sid);dest=shows.get(target or sid,{})
+                      issues.append({"sid":sid,"title":r.get("title"),"tmdb":r.get("tmdb"),"year":r.get("year"),"classification":kind,"target":target,"live_title":dest.get("title"),"live_year":dest.get("year")})
+              summary={"metadata":len(seed),"artwork":len(art),"classes":dict(classes),"unsafe_aliases":len(bad),"artwork_binding_errors":sum(k not in seed or seed[k]["tmdb"]!=v["tmdb"] for k,v in art.items()),"orphan_file_identities":sum(s not in physical for s in counts),"count_drift":sum(d.get("count")!=counts[s] for s,d in shows.items()),"duplicate_physical_shows":sum(len(v)>1 for v in physical.values()),"writes":0}
+              p=Path("release-evidence");p.mkdir(exist_ok=True)
+              (p/"report.json").write_text(json.dumps({"summary":summary,"review":issues},ensure_ascii=False,indent=2))
+              print("LIVE_RELEASE_METADATA",json.dumps(summary),flush=True)
+              print("LIVE_RELEASE_REVIEW_SAMPLE",json.dumps(issues[:30],ensure_ascii=False),flush=True)
+              assert not summary["artwork_binding_errors"]
+              assert not summary["orphan_file_identities"]
+              assert not summary["duplicate_physical_shows"]
+          finally:
+              for db in dbs:db.client.close()
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v179-live-release-evidence
+          path: release-evidence/
+          if-no-files-found: error
