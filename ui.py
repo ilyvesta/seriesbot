@@ -100,7 +100,7 @@ def home_screen(s: dict, name: str, films: int, files: int | None = None, userna
     rows: Rows = [[Btn("🔍 Search series", "ss:searchprompt")],
                   [Btn("🔥 Trending", "ss:discover:trending"), Btn("🆕 Recently added", "ss:discover:new")],
                   [Btn("🎲 Surprise me", "ss:surprise"),Btn("🔖 Watchlist", "ml")],
-                  [Btn("🕒 Recent activity","ss:discover:activity"),Btn("⚙️ Preferences","ss:prefs:menu")],
+                  [Btn("⚙️ Preferences","ss:prefs:menu")],
                   [Btn("Discover","dc"),Btn("How it works","nav:help"),Btn("About","nav:about")],
                   [Btn("💛 Support / Donate", "nav:donate"), Btn("🌟 Supporters Wall", "dn:wall")]]
     film_bot = (s.get("film_bot") or "EricRohmerBot").lstrip("@")
