@@ -41,6 +41,17 @@ LOKI_PREFIXES={"aab26bd0b450","1220cdabd945","5060d7f54530"}
 def loki_candidate(r):
     return r.get("status")=="verified_loki_production" and r.get("tmdb_id")==84958 and r["target_sid"] in LOKI_BASES and r["source_sid"] in (set(LOKI_BASES)|LOKI_PREFIXES) and r["source_sid"]!=r["target_sid"]
 
+# Individually reviewed complete cross-identity release cohorts.
+GRAPH_EXACT_RELEASE_PAIRS={
+    ("77e2eb5789a0","64ac325e1f76"):(16,2022,197067),
+    ("8e7717949a72","8b3e193db333"):(10,2020,98161),
+    ("5cb3f37fd6ed","b44fd78b2a43"):(10,2016,64394),
+    ("97e9113d8384","1a58aaa7d263"):(10,2020,87689),
+    ("53b0dfc569cd","fd119ffb772c"):(18,2020,None),
+    ("c2a6688b1e2d","05be8ca7eacc"):(8,2024,118642),
+    ("79a9241ed30a","e27f847b03a4"):(6,2019,71915),
+    ("c4529c9b6873","042d210a4455"):(34,2016,None),
+}
 def graph_candidate(r):
     # This path accepts only frozen manifests from the independent graph
     # verifier. All file preimages, exact identities and the provider proof
@@ -49,7 +60,11 @@ def graph_candidate(r):
     a,b=r.get("source_sid"),r.get("target_sid")
     if a==b or not all(isinstance(x,str) and len(x)==12 and all(c in "0123456789abcdef" for c in x) for x in (a,b)):return False
     if type(r.get("tmdb_id")) is not int or r["tmdb_id"]<=0:return False
-    if r.get("method") not in ("all_source_evidence","unique_production_dual_anchors"):return False
+    if r.get("method")=="reviewed_complete_release_match":
+        expected=GRAPH_EXACT_RELEASE_PAIRS.get((a,b))
+        if not expected or (r.get("source_files"),r.get("premiere_year"))!=expected[:2] or (expected[2] is not None and r["tmdb_id"]!=expected[2]):return False
+        if r.get("source_individual_matches")!=r.get("source_files"):return False
+    elif r.get("method") not in ("all_source_evidence","unique_production_dual_anchors"):return False
     n=r.get("source_files")
     if type(n) is not int or not 1<=n<=250:return False
     if type(r.get("target_files")) is not int or not 1<=r["target_files"]<=1500:return False
