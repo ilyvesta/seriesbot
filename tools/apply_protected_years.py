@@ -112,13 +112,13 @@ def journal_key(r):
 DIGEST_PAIRS={("7277b0a4d98d","227d07f81369"),("6721e6965f82","804fc9db678b")}
 FINAL_PAIRS={("2ec293876412","70ec68b7cb25"),("4e395aebaa92","8a997b3e24bf"),("c72e4f3f357b","c2fdb605f8f0"),("441e59d6fdfb","3bc2bd56ffda")}
 TARGET_DIGEST_PAIR=("c72e4f3f357b","c2fdb605f8f0")
-POPULAR_TARGET_DIGEST_PAIR=("c2f8e616921e","bac004a7e815")
-FINAL_DIGEST_PAIRS={TARGET_DIGEST_PAIR,POPULAR_TARGET_DIGEST_PAIR,("441e59d6fdfb","3bc2bd56ffda")}
+POPULAR_TARGET_DIGEST_PAIRS={("c2f8e616921e","bac004a7e815"),("b889197abe2a","bac004a7e815")}
+FINAL_DIGEST_PAIRS={TARGET_DIGEST_PAIR,*POPULAR_TARGET_DIGEST_PAIRS,("441e59d6fdfb","3bc2bd56ffda")}
 def has_digest(a,b):return (a,b) in DIGEST_PAIRS|FINAL_DIGEST_PAIRS
 
 def digest_rekey(rows,a,b,title,year):
     if not isinstance(rows,list) or any(not isinstance(x,dict) for x in rows):raise ValueError("Invalid digest list")
-    if (a,b) in (TARGET_DIGEST_PAIR,POPULAR_TARGET_DIGEST_PAIR) and not any(x.get("sid")==a for x in rows) and sum(x.get("sid")==b for x in rows)==1:
+    if (a,b) in ({TARGET_DIGEST_PAIR}|POPULAR_TARGET_DIGEST_PAIRS) and not any(x.get("sid")==a for x in rows) and sum(x.get("sid")==b for x in rows)==1:
         if any(x.get("sid")==b and (x.get("title")!=title or x.get("year")!=year) for x in rows):raise ValueError("Target digest identity mismatch")
         return rows
     if sum(x.get("sid")==a for x in rows)!=1 or any(x.get("sid")==b for x in rows):raise ValueError("Digest collision")
