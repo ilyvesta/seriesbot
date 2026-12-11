@@ -1,0 +1,49 @@
+name: Measured-viewership catalogue cohorts
+on:
+  push:
+    branches: [year-consolidation]
+    paths: ['.github/workflows/viewership-cohorts.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: series-year-consolidation-apply
+  cancel-in-progress: false
+jobs:
+  repair:
+    if: github.ref == 'refs/heads/year-consolidation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - uses: actions/checkout@v4
+        with:
+          ref: 90ca3b88211167f2a70acd43ef0a00434100ad9f
+          path: metadata
+      - name: Validate scoped repairs
+        run: |
+          python -m compileall -q tools/apply_viewership_cohorts.py tools/apply_protected_years.py
+          python -m unittest -v test_protected_years test_year_consolidation
+          python - <<'PY'
+          from tools.apply_protected_years import VIEWERSHIP_PAIRS,graph_candidate
+          from tools.apply_viewership_cohorts import TITLES,SPLIT_SOURCE,SPLIT_TARGET
+          assert len(VIEWERSHIP_PAIRS)==3 and sum(x[0] for x in VIEWERSHIP_PAIRS.values())==89
+          assert set(TITLES)=={a for a,b in VIEWERSHIP_PAIRS}
+          assert (SPLIT_SOURCE,SPLIT_TARGET) not in VIEWERSHIP_PAIRS
+          r=dict(status="graph_verified_v1",source_sid="c3ed0ebc2fef",target_sid="ed3eb25d5754",tmdb_id=246246,source_files=8,target_files=44,source_title="Beauty in Black",target_title="Beauty in Black",source_year=2025,target_year=None,premiere_year=2024,source_covered=8,source_anchor_slots=8,target_anchor_slots=8,method="reviewed_popular_cohort")
+          assert graph_candidate(r)
+          assert not graph_candidate(dict(r,source_year=2026))
+          assert not graph_candidate(dict(r,tmdb_id=123))
+          PY
+      - name: Recheck and apply verified viewing-priority cohorts
+        run: python tools/apply_viewership_cohorts.py
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI || secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI_2 || secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+          TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
