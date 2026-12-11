@@ -1,0 +1,73 @@
+name: Complete reviewed Office and Shameless catalogue repair
+on:
+  push:
+    branches: [year-consolidation]
+    paths: ['.github/workflows/final-targeted-catalogue.yml','tools/apply_final_targeted.py','tools/final_targeted_manifest.json']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: series-year-consolidation-apply
+  cancel-in-progress: false
+jobs:
+  repair:
+    if: github.ref == 'refs/heads/year-consolidation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - uses: actions/checkout@v4
+        with:
+          ref: metadata-v179
+          path: metadata
+      - name: Check exact manifest and existing migration safeguards
+        run: |
+          python -m compileall -q tools/apply_final_targeted.py
+          python -m unittest -v test_protected_years test_year_consolidation
+          python - <<'PY'
+          from tools.apply_final_targeted import manifest,fields,TITLES
+          fp,rows=manifest()
+          assert len(fp)==64 and len(rows)==230
+          for r in rows.values():
+              t,y=TITLES[r['target']]
+              d=dict(r,_id='test',show='old',year=None,absolute=False,ep_title='')
+              after=fields(d,r,{'title':t,'year':y})
+              assert after['sid']==r['target'] and after['show']==t
+              assert not any(x in after for x in ('channel','message_id','size','name','_id'))
+          print('FINAL_MANIFEST_TESTED',len(rows))
+          PY
+      - name: Apply reviewed cohorts and retire empty identities
+        run: python tools/apply_final_targeted.py
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI || secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI_2 || secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+          TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
+      - name: Verify persisted live counts and journals
+        run: |
+          python - <<'PY'
+          from tools.preview_year_consolidation import connect
+          from tools.apply_final_targeted import SOURCES,JID
+          dbs=connect()
+          try:
+              j=dbs[1].series_maintenance.find_one({'_id':JID},{'status':1,'_id':0})
+              assert j and j['status'] in ('files_complete','complete')
+              for a in SOURCES:
+                  assert sum(db.series_files.count_documents({'sid':a}) for db in dbs)==0
+                  exists=any(db.series_shows.find_one({'_id':a},{'_id':1}) for db in dbs)
+                  print('FINAL_LIVE_SOURCE',a,'empty_record_retained' if exists else 'retired')
+              print('FINAL_LIVE_JOURNAL_STATUS',j['status'])
+              print('FINAL_LIVE_RESERVATION',bool(dbs[1]['_federation'].find_one({'_id':'catalogue_write'},{'_id':1})))
+          finally:
+              for db in dbs:db.client.close()
+          PY
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
