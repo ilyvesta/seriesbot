@@ -21,6 +21,13 @@ from tools.apply_year_consolidation import rows_for,after_doc
 
 ALLOWED={"source_references_need_journal","target_only_references_safe","historical_alias_chain_safe"}
 PREFIX="protectedyear179:"
+DIGEST_PAIRS={("7277b0a4d98d","227d07f81369"),("6721e6965f82","804fc9db678b")}
+
+def digest_rekey(rows,a,b,title,year):
+    if not isinstance(rows,list) or any(not isinstance(x,dict) for x in rows):raise ValueError("Invalid digest list")
+    if sum(x.get("sid")==a for x in rows)!=1 or any(x.get("sid")==b for x in rows):raise ValueError("Digest collision")
+    return [dict(x,sid=b,title=title,year=year) if x.get("sid")==a else x for x in rows]
+
 def registry():
     raw=Path("audit/candidate-mappings.json").read_bytes()
     candidates=json.loads(raw)
@@ -65,9 +72,11 @@ def plan_refs(source,target,a,b):
 async def references(dbs,sid):
     return [(c,i,d) for c,k in REFS for i,db in enumerate(dbs) async for d in db[c].find({k:sid})]
 
-async def protected(dbs,ids):
+async def protected(dbs,ids,allow_digest=False):
     for db in dbs:
         cfg=await db.settings.find_one({"_id":"main"}) or {}
+        if allow_digest:
+            cfg={k:v for k,v in cfg.items() if k!="series_digest_shows"}
         if any(x in json.dumps(cfg,default=str) for x in ids):return "settings_reference"
         if await db.series_maintenance.find_one({"_id":ACTIVE_KEY}):return "alias_quarantine"
     return None
@@ -98,7 +107,7 @@ async def alias_guard(dbs,a,b,journal=None):
 
 async def prepare(dbs,r):
     a,b=r["source_sid"],r["target_sid"]
-    ids={a,b};why=await protected(dbs,ids)
+    ids={a,b};allow_digest=(a,b) in DIGEST_PAIRS;why=await protected(dbs,ids,allow_digest)
     if why:return why,None
     shows=await rows_for(dbs,"series_shows",{"_id":{"$in":list(ids)}})
     if len(shows)!=2 or {d["_id"] for _,d in shows}!=ids:return "show_changed",None
@@ -111,18 +120,30 @@ async def prepare(dbs,r):
     if why:return why,None
     try:refplan=plan_refs(await references(dbs,a),await references(dbs,b),a,b)
     except ValueError as e:return str(e),None
+    digest_plan=[]
+    if allow_digest:
+        for i,db in enumerate(dbs):
+            cfg=await db.settings.find_one({"_id":"main"}) or {}
+            rows=cfg.get("series_digest_shows") or []
+            if not any(x in json.dumps(rows,default=str) for x in ids):continue
+            try: after=digest_rekey(rows,a,b,t["title"],t["year"])
+            except ValueError as e:return str(e),None
+            if any(a in json.dumps(x,default=str) for x in after):return "unreviewed_digest_reference",None
+            digest_plan.append({"cluster":i,"before":rows,"after":after})
+        if len(digest_plan)!=1:return "digest_location_changed",None
     moves=[];target_proof=[]
     for i,d in files:
         if d["sid"]==a:
             rec=replace(SeriesFile.from_doc(d),sid=b,show=t["title"],year=t["year"])
             moves.append({"cluster":i,"before":d,"after":{"sid":b,"show":t["title"],"year":t["year"],"dupe_key":duplicate_key(rec)}})
         else:target_proof.append({"cluster":i,"uid":d["_id"],"sha256":digest(d)})
-    return None,{"source":a,"target":b,"tmdb":r["tmdb_id"],"source_show":list(by[a]),"target_show":list(by[b]),"moves":moves,"target_proof":target_proof,"references":refplan}
+    return None,{"source":a,"target":b,"tmdb":r["tmdb_id"],"source_show":list(by[a]),"target_show":list(by[b]),"moves":moves,"target_proof":target_proof,"references":refplan,"digest_plan":digest_plan}
 
 async def verify_pending(dbs,j):
     a,b=j["source"],j["target"]
-    why=await protected(dbs,{a,b})
+    why=await protected(dbs,{a,b},(a,b) in DIGEST_PAIRS)
     if why:raise RuntimeError("Pending group protected: "+why)
+    await verify_digest(dbs,j)
     why=await alias_guard(dbs,a,b,j)
     if why:raise RuntimeError("Pending alias guard: "+why)
     rows=await rows_for(dbs,"series_files",{"sid":{"$in":[a,b]}})
@@ -144,6 +165,33 @@ async def verify_pending(dbs,j):
         i,d=by[key]
         if i!=pre[0] or d.get("manual_title") or d.get("title")!=pre[1]["title"] or d.get("year")!=pre[1].get("year"):raise RuntimeError("Pending show changed")
     return remaining
+
+async def verify_digest(dbs,j,complete=False):
+    a,b=j["source"],j["target"]
+    plans=j.get("digest_plan",[])
+    if (a,b) in DIGEST_PAIRS:
+        if len(plans)!=1:raise RuntimeError("Missing digest journal")
+    elif plans:raise RuntimeError("Unexpected digest journal")
+    for i,db in enumerate(dbs):
+        cfg=await db.settings.find_one({"_id":"main"}) or {}
+        rows=cfg.get("series_digest_shows") or []
+        p=next((p for p in plans if p["cluster"]==i),None)
+        if not p:
+            if a in json.dumps(rows,default=str) or (plans and b in json.dumps(rows,default=str)):raise RuntimeError("Unplanned digest reference")
+            continue
+        t=j["target_show"][1]
+        if p["after"]!=digest_rekey(p["before"],a,b,t["title"],t["year"]):raise RuntimeError("Invalid digest journal")
+        if rows!=p["after"] and (complete or rows!=p["before"]):raise RuntimeError("Digest list changed; retain journal")
+
+async def migrate_digest(dbs,j):
+    await verify_digest(dbs,j)
+    for p in j.get("digest_plan",[]):
+        col=dbs[p["cluster"]].settings
+        cfg=await col.find_one({"_id":"main"})
+        if cfg.get("series_digest_shows")==p["after"]:continue
+        result=await col.update_one({"_id":"main","series_digest_shows":p["before"]},{"$set":{"series_digest_shows":p["after"]}})
+        if result.matched_count!=1:raise RuntimeError("Digest changed during update")
+    await verify_digest(dbs,j,complete=True)
 
 async def migrate_refs(dbs,j):
     a,b=j["source"],j["target"]
@@ -216,6 +264,7 @@ async def apply_group(fdb,dbs,r,fp,preflight):
                 if result.matched_count!=len(chunk):raise RuntimeError("Protected file write incomplete")
         if await verify_pending(dbs,j):raise RuntimeError("Protected file verification incomplete")
         await migrate_refs(dbs,j)
+        await migrate_digest(dbs,j)
         src=dbs[j["source_show"][0]].series_shows;dst=dbs[j["target_show"][0]].series_shows
         total=sum([await db.series_files.count_documents({"sid":b}) for db in dbs])
         if total!=len(j["moves"])+len(j["target_proof"]):raise RuntimeError("Protected recount failed")
@@ -226,11 +275,13 @@ async def apply_group(fdb,dbs,r,fp,preflight):
             await dbs[1].series_show_aliases.insert_one({"_id":a,"sid":b,"updated":time.time(),"year_merge":jid})
         elif existing.get("sid")!=b or existing.get("year_merge")!=jid:raise RuntimeError("Protected alias conflict")
         if await references(dbs,a):raise RuntimeError("Late source reference")
+        await verify_digest(dbs,j,complete=True)
         await src.delete_one({"_id":a,"year":None,"manual_title":{"$ne":True}})
         if await src.find_one({"_id":a}) or any([await db.series_files.count_documents({"sid":a}) for db in dbs]):raise RuntimeError("Protected source not retired")
         verify=await dst.find_one({"_id":b})
         if not verify or verify["count"]!=total or a not in verify.get("year_merge_sources",[]):raise RuntimeError("Protected target verification failed")
         if await references(dbs,a):raise RuntimeError("Late reference after retirement; journal retained")
+        await verify_digest(dbs,j,complete=True)
         await meta.update_one({"_id":jid,"manifest":fp},{"$set":{"status":"complete","completed":time.time(),"moved":len(j["moves"]),"references_migrated":len(j["references"])}})
         return "applied",len(j["moves"])
 
