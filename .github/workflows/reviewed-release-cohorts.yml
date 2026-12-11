@@ -1,0 +1,49 @@
+name: Consolidate eight reviewed complete release cohorts
+on:
+  push:
+    branches: [year-consolidation]
+    paths: ['.github/workflows/reviewed-release-cohorts.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: series-year-consolidation-apply
+  cancel-in-progress: false
+jobs:
+  repair:
+    if: github.ref == 'refs/heads/year-consolidation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - uses: actions/checkout@v4
+        with:
+          ref: 90ca3b88211167f2a70acd43ef0a00434100ad9f
+          path: metadata
+      - name: Check reviewed scope and migration guards
+        run: |
+          python -m compileall -q tools/apply_reviewed_release_cohorts.py tools/apply_protected_years.py
+          python -m unittest -v test_protected_years test_year_consolidation
+          python - <<'PY'
+          from tools.apply_protected_years import GRAPH_EXACT_RELEASE_PAIRS,graph_candidate
+          from tools.apply_reviewed_release_cohorts import REVIEWED
+          assert set(REVIEWED)==set(GRAPH_EXACT_RELEASE_PAIRS)
+          assert len(REVIEWED)==8 and sum(x[0] for x in GRAPH_EXACT_RELEASE_PAIRS.values())==112
+          r=dict(status="graph_verified_v1",source_sid="77e2eb5789a0",target_sid="64ac325e1f76",tmdb_id=197067,source_files=16,target_files=287,source_title="Extraordinary Attorney Woo",target_title="Extraordinary Attorney Woo",source_year=2022,target_year=None,premiere_year=2022,source_covered=16,source_individual_matches=16,source_anchor_slots=16,target_anchor_slots=16,method="reviewed_complete_release_match")
+          assert graph_candidate(r)
+          assert not graph_candidate(dict(r,source_individual_matches=15))
+          assert not graph_candidate(dict(r,source_sid="a"*12))
+          assert not graph_candidate(dict(r,tmdb_id=123))
+          PY
+      - name: Verify all source releases and apply eligible groups
+        run: python tools/apply_reviewed_release_cohorts.py
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI || secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI_2 || secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+          TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
