@@ -27,6 +27,13 @@ def effective_promos(promos=()):
     return tuple(dict.fromkeys(values))
 SUB_EXTS = {"srt", "ass", "ssa", "vtt", "sub", "idx"}
 
+def unsupported_file(name, ext=None):
+    """Exclude unrelated documents without disabling subtitle tracks."""
+    actual = str(name or "").rsplit(".", 1)[-1].casefold() if "." in str(name or "") else ""
+    stored = str(ext or "").casefold().lstrip(".")
+    return bool({actual, stored} & (NON_INDEXABLE_EXTS - SUB_EXTS))
+
+
 
 def show_id(title: str, year: int | None = None) -> str:
     key = core_key(normalize(title)) + (f"-{year}" if year else "")
@@ -279,6 +286,7 @@ def from_message(m, promos=(), aliases=None, rules=None, parsed_override=None) -
         return None
     name = (getattr(media, "file_name", None) or "").strip()
     caption = (getattr(m, "caption", None) or "").strip()
+    if unsupported_file(name): return None
     parsed, generic_name = _resolve_parsed(name, caption, promos, rules=rules) if parsed_override is None else (parsed_override, is_generic_media_name(name))
     if parsed_override is None and "parent_required" in parsed.rule_hits: return None
     if parsed.kind not in ("episode", "pack") or not parsed.show:
@@ -357,7 +365,8 @@ def adopted_record(m, title, year, season, episode, aliases=None, promos=(), leg
     uid = getattr(media, "file_unique_id", None) if media else None
     if not uid: return None
     name = (getattr(media, "file_name", None) or "").strip(); caption = (getattr(m, "caption", None) or "").strip()
-    res, source, codec, langs, tags = _meta(name + " " + caption)
+    if unsupported_file(name): return None
+    res, source, codec, langs, tags = _meta(name + " " + caption
     ext = (name.rsplit(".", 1)[-1] if "." in name else "").lower() or None
     parsed = SeriesParsed(raw=name, kind="episode", show=title, year=year, season=int(season or 0), episodes=(int(episode),),
                           absolute=not season, resolution=res, source=source, codec=codec, languages=caption_languages(caption) or (),
@@ -649,7 +658,7 @@ class MongoSeriesCatalog:
             revision = self._search_revision
             filt={"sid":sid}
             if season is not None: filt["season"]=season
-            out=[SeriesFile.from_doc(d) async for d in self.files.find(filt,batch_size=500)]
+            out=[SeriesFile.from_doc(d) async for d in self.files.find(filt,batch_size=500) if not unsupported_file(d.get("name"),d.get("ext"))]
             out.sort(key=lambda f:(f.season,f.episodes[0] if f.episodes else 9999,f.kind,f.name.lower()))
             cached=tuple(out)
             if revision == self._search_revision: self._cache_set(key,cached)
@@ -688,6 +697,7 @@ class MongoSeriesCatalog:
         ]}
         by_sid: dict[str, list[SeriesFile]] = {}
         async for d in self.files.find(filt, batch_size=500):
+            if unsupported_file(d.get("name"),d.get("ext")): continue
             ts_sec = self.indexed_at_sec(d.get("indexed_at"))
             if float(since_ts) < ts_sec <= float(due_ts):
                 rec = SeriesFile.from_doc(d)
@@ -725,7 +735,7 @@ class MongoSeriesCatalog:
         filt = {"sid": str(sid), **self._window_filter(since_ts, due_ts)}
         out = []
         async for d in self.files.find(filt):
-            if str(d.get("ext") or "").casefold() in SUB_EXTS: continue
+            if str(d.get("ext") or "").casefold() in SUB_EXTS or unsupported_file(d.get("name"),d.get("ext")): continue
             out.append(SeriesFile.from_doc(d))
         return out
 
