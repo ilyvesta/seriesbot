@@ -86,7 +86,7 @@ def reply_to(m, photo=None):
     return show
 
 
-def edit_of(msg, new_photo=None):
+def edit_of(msg, new_photo=None, *, keep_photo=False):
     """Edit a message in place (text or photo caption, or change media); bad markup falls back to plain text."""
     async def show(text, rows=None):
         explicit_card = hasattr(text, "poster")
@@ -95,7 +95,7 @@ def edit_of(msg, new_photo=None):
         if explicit_card and len(text)>950:
             desired = None
         # A series card owns its image, never inherit an unrelated welcome/show poster.
-        if explicit_card and getattr(msg, "photo", None):
+        if explicit_card and getattr(msg, "photo", None) and not (keep_photo and len(text)<=950):
             if desired and hasattr(msg, "edit_media"):
                 try:
                     from pyrogram.types import InputMediaPhoto
@@ -120,7 +120,7 @@ def edit_of(msg, new_photo=None):
             try:
                 if getattr(msg, "photo", None):
                     cur_photo = getattr(msg.photo, "file_id", None)
-                    if new_photo and new_photo != cur_photo and hasattr(msg, "edit_media"):
+                    if not keep_photo and new_photo and new_photo != cur_photo and hasattr(msg, "edit_media"):
                         try:
                             from pyrogram.types import InputMediaPhoto
                             return await msg.edit_media(InputMediaPhoto(new_photo, caption=body, parse_mode=mode), reply_markup=kb(rows))
