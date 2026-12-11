@@ -1071,9 +1071,13 @@ async def callback(ctx,client,cb,head,arg):
                     sessions[(target_msg.chat.id, target_msg.id)] = old_state
                     sessions.pop(old_key,None)
                     getattr(ctx,"expiry",{}).pop(old_key,None)
+            if target_msg.id != msg.id:
+                getattr(ctx,"expiry",{}).pop(old_key,None)
             ctx.watch(target_msg.chat.id,target_msg.id,ttl)
+            return target_msg
         except Exception:
             log.exception("series screen edit failed")
+            return None
     try:
         if head=="noop": await cb.answer(); return True
         state_cur = getattr(ctx, "series_sessions", {}).get((msg.chat.id, msg.id))
@@ -1206,9 +1210,10 @@ async def callback(ctx,client,cb,head,arg):
             else:
                 t,r=await discover_screen(ctx,arg,uid)
                 img=p_imgs.get("mylist" if arg=="mylist" else "discover") or p_imgs.get("discover") or p_imgs.get("welcome") or settings.get("image")
-                await edit(t,r,new_photo=img)
-                sessions=getattr(ctx,"series_sessions",{})
-                sessions[(msg.chat.id,msg.id)]={"origin":"discover","discover_which":arg,"owner":uid,"group":is_group_msg,"until":time.monotonic()+1800}
+                target_msg=await edit(t,r,new_photo=img)
+                if target_msg is not None:
+                    sessions=getattr(ctx,"series_sessions",{})
+                    sessions[(target_msg.chat.id,target_msg.id)]={"origin":"discover","discover_which":arg,"owner":uid,"group":is_group_msg,"until":time.monotonic()+1800}
             await cb.answer(); return True
         if head=="surprise":
             import random
