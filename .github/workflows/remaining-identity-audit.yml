@@ -1,0 +1,118 @@
+name: Remaining identity and contamination audit
+on:
+  push:
+    branches: [year-consolidation]
+    paths: ['.github/workflows/remaining-identity-audit.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/year-consolidation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: year-revalidation
+          run-id: 48641919457
+          github-token: ${{ github.token }}
+          path: audit
+      - name: Read-only remaining catalogue audit
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+          TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
+        run: |
+          python - <<'PY'
+          import json, os
+          from collections import Counter
+          from pathlib import Path
+          from tools.preview_year_consolidation import connect, digest, REFS, rows_for
+          from tools.trinity_office_audit import production, episode_title, title_match
+          from tools.identity_audit import TMDB
+          from series_catalog import _strip_custom_promos, _parse_series_text, alias_title_is_safe
+          from series_parse import parse_series
+          from normalize import normalize, core_key
+          dbs=connect()
+          prior=json.loads(Path('audit/candidate-mappings.json').read_text())
+          assert len(prior)==320
+          cfg=[db.settings.find_one({'_id':'main'}) or {} for db in dbs]
+          promos=set(x for c in cfg for x in c.get('series_promos',[]))
+          manual=set(x for c in cfg for x in (c.get('manual_title_overrides') or {}))
+          live=rows_for(dbs,'series_shows',{'_id':{'$in':[r['source_sid'] for r in prior]}})
+          remaining={d['_id'] for _,d in live}
+          for r in prior:
+              a,b=r['source_sid'],r['target_sid']
+              if a not in remaining:continue
+              ss=rows_for(dbs,'series_shows',{'_id':{'$in':[a,b]}})
+              files=rows_for(dbs,'series_files',{'sid':{'$in':[a,b]}})
+              expected={(p['cluster'],p['uid']):p['sha256'] for pp in r['snapshot'].values() for p in pp}
+              matches=len(files)==len(expected) and all(expected.get((i,d['_id']))==digest(d) for i,d in files)
+              refs={x:{c:sum(db[c].count_documents({k:x}) for db in dbs) for c,k in REFS} for x in (a,b)}
+              fields=sorted({k for c in cfg for k,v in c.items() if any(x in json.dumps(v,default=str) for x in (a,b))})
+              prog=[d for db in dbs for d in db.series_progress.find({'sid':a},{'uid':1})]
+              conflicts=sum(1 for u,n in Counter(d['uid'] for d in prog).items() if n!=1 or any(db.series_progress.count_documents({'sid':b,'uid':u}) for db in dbs))
+              print('REMAINING_IDENTITY',json.dumps({'source':a,'target':b,'shows':[{'title':d['title'],'year':d.get('year'),'count':d.get('count'),'manual':bool(d.get('manual_title'))} for _,d in ss],'snapshot_matches':matches,'settings_fields':fields,'references':refs,'progress_conflicts':conflicts,'aliases':sum(db.series_show_aliases.count_documents({'$or':[{'_id':{'$in':[a,b]}},{'sid':a}]}) for db in dbs)}),flush=True)
+          print('REMAINING_COUNT',len(remaining),flush=True)
+          # Classify only existing, unique, unlocked destinations with matching episode slots.
+          # No file identifiers, captions or user data are printed or uploaded.
+          sources=['e8b2f8999b95','df7202768245','847e9dc09f9f','e6427457497f']
+          counts=Counter()
+          cache={}
+          for _,d in rows_for(dbs,'series_files',{'sid':{'$in':sources}}):
+              a=d['sid']; p=parse_series(_strip_custom_promos(d.get('name') or '',promos))
+              if a in manual or d.get('adopted') or d.get('manual_title'):
+                  counts[(a,'protected','')]+=1;continue
+              label=normalize(p.show)
+              if label in ('shameless','shameless us','shameless uk','the office','the office us','the office uk'):
+                  counts[(a,'production_review',label)]+=1;continue
+              if p.kind not in ('episode','pack') or not label or not alias_title_is_safe(p.show,promos):
+                  counts[(a,'unparseable','')]+=1;continue
+              if (p.kind,p.season,list(p.episodes),bool(p.special),bool(p.absolute),p.part)!=(d.get('kind'),d.get('season'),d.get('episodes') or [],bool(d.get('special')),bool(d.get('absolute')),d.get('part')):
+                  counts[(a,'numbering_or_edition_changed',label)]+=1;continue
+              cp=_parse_series_text(d.get('caption') or '',promos)
+              if cp.kind in ('episode','pack') and cp.show and (cp.explicit or cp.uploader) and (normalize(cp.show)!=label or cp.season!=p.season or cp.kind!=p.kind or tuple(cp.episodes)!=tuple(p.episodes) or (cp.year and p.year and cp.year!=p.year)):
+                  counts[(a,'caption_conflict',label)]+=1;continue
+              key=(core_key(label),p.year)
+              if key not in cache:
+                  q={'key':key[0]}
+                  if p.year:q['year']=p.year
+                  cache[key]=rows_for(dbs,'series_shows',q)
+              targets=cache[key]
+              if len(targets)!=1:
+                  counts[(a,'no_unique_target',label)]+=1;continue
+              _,t=targets[0];b=t['_id']
+              if b==a or b in sources or b in manual or t.get('manual_title') or normalize(t['title'])!=label or any(db.series_show_aliases.find_one({'_id':b},{'_id':1}) for db in dbs):
+                  counts[(a,'target_protected_or_mismatch',label)]+=1;continue
+              q={'sid':b,'kind':p.kind,'season':p.season,'episodes':list(p.episodes),'special':bool(p.special)}
+              if not any(db.series_files.find_one(q,{'_id':1}) for db in dbs):
+                  counts[(a,'no_existing_episode_slot',label)]+=1;continue
+              counts[(a,'candidate_identity_only',t['title'])]+=1
+          for (a,status,title),n in sorted(counts.items()):print('CONTAMINATION_REVIEW',json.dumps({'source':a,'status':status,'title':title,'files':n}),flush=True)
+          print('CONTAMINATION_TOTALS',json.dumps(dict(Counter({s:sum(n for (_,ss,_),n in counts.items() if ss==s) for _,s,_ in counts}))),flush=True)
+          # Stronger title extraction for yearless Shameless: compare two providers.
+          tm=TMDB(os.environ['TMDB_READ_TOKEN'],150)
+          us=production(tm,'Shameless',2011,'US');uk=production(tm,'Shameless',2004,'GB')
+          verified=Counter()
+          for _,d in rows_for(dbs,'series_files',{'sid':{'$in':['df7202768245','e8b2f8999b95']}}):
+              p=parse_series(_strip_custom_promos(d.get('name') or '',promos));se=d.get('season');eps=d.get('episodes') or []
+              if d.get('adopted') or d.get('manual_title') or d['sid'] in manual or d.get('special') or d.get('absolute') or d.get('part') or p.kind!='episode' or p.season!=se or list(p.episodes)!=eps or not se or normalize(p.show) not in ('shameless','shameless us','shameless uk'):
+                  continue
+              title=episode_title(d.get('name') or '',p)
+              if not title:continue
+              a=title_match(tm,us,se,eps,title);b=title_match(tm,uk,se,eps,title)
+              if a!=b:
+                  if (a and normalize(p.show)!='shameless uk' and p.year in (None,2011)) or (b and normalize(p.show)!='shameless us' and p.year in (None,2004)):
+                      verified[(d['sid'],'US' if a else 'UK')]+=1
+          print('SHAMELESS_EPISODE_TITLE_REVIEW',json.dumps([{'source':a,'production':b,'files':n} for (a,b),n in verified.items()]),flush=True)
+          print('AUDIT_COMPLETE database_writes=0',flush=True)
+          PY
