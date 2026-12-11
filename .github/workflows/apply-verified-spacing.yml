@@ -1,0 +1,54 @@
+name: Consolidate verified spacing identities
+on:
+  push:
+    branches: [year-consolidation]
+    paths: ['.github/workflows/apply-verified-spacing.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: series-year-consolidation-apply
+  cancel-in-progress: false
+jobs:
+  apply:
+    if: github.ref == 'refs/heads/year-consolidation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: spelling-identity-audit
+          run-id: 48739514399
+          github-token: ${{ github.token }}
+          path: spelling-audit
+      - uses: actions/checkout@v4
+        with:
+          ref: metadata-v179
+          path: metadata
+      - name: Validate bounded spacing changes
+        run: |
+          python -m compileall -q tools/apply_verified_spacing.py tools/apply_protected_years.py
+          python -m unittest -v test_protected_years test_year_consolidation
+          python - <<'PY'
+          from tools.apply_protected_years import SPACING_GROUPS,spacing_candidate,journal_key
+          for ids,tid in SPACING_GROUPS.items():
+              a,b=sorted(ids)
+              r={'source_sid':a,'target_sid':b,'tmdb_id':tid,'status':'verified_spacing_candidate'}
+              assert spacing_candidate(r) and journal_key(r)=='spacing179:'+a
+              assert not spacing_candidate(dict(r,tmdb_id=tid+1))
+              assert not spacing_candidate(dict(r,target_sid='not-approved'))
+          PY
+      - name: Verify and apply one identity at a time
+        run: python tools/apply_verified_spacing.py
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI || secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI_2 || secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+          TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
