@@ -87,6 +87,22 @@ def verify_pair(dbs,tm,search,details,seed,art,manual,promos,r):
     if any(by[k].get("year") not in (None,year) for k in (a,b)):return "year_conflict",None
     official={compact(p.get("name")),compact(p.get("original_name"))}-{""}
     if not any(compact(by[k]["title"]) in official for k in (a,b)):return "provider_title_conflict",None
+    aliases={compact(x.get("title")) for x in (p.get("alternative_titles") or {}).get("results",[]) if isinstance(x,dict)}|official
+    # An affix can identify a real spinoff rather than an uploader. Require
+    # an official alias or an explicitly recognized technical/uploader token
+    # when the title relationship is not a simple spelling variant.
+    def supported_title(x):
+        c=compact(x)
+        if c in aliases:return True
+        for base in official:
+            if c.startswith(base):affix=c[len(base):]
+            elif c.endswith(base):affix=c[:-len(base)]
+            else:continue
+            if affix in {"mzone","ngefilm21","copyof","tehparadox","crazy4tvcom","moviesnationorg","tvseriesland","dcempire","lordshiptv","themoviesboss","2chhevcpsa","540p264","720p265","hdrip360p","hdrip480p","hdrip720p","720p"} or re.fullmatch(r"ep?\d{1,3}",affix):
+                return True
+        return False
+    if any(r.startswith("affix_") for r in r["reasons"]) and not any(r in ("compact_title","one_edit") for r in r["reasons"]) and not all(supported_title(by[k]["title"]) for k in (a,b)):
+        return "unverified_title_affix",None
     if known:
         target=next(k for k in (a,b) if k in seed)
     else:
@@ -138,7 +154,7 @@ def main():
     rows.sort(key=lambda r:(-r["matched_episode_slots"],-r["matched_named_slots"],-r["matched_release_fingerprints"],r["source"],r["target"]))
     dbs=connect();tm=TMDB(os.environ["TMDB_READ_TOKEN"],2000)
     search=lru_cache(maxsize=512)(lambda title:search_exact(tm,title))
-    details=lru_cache(maxsize=256)(lambda tid:tm.get(f"tv/{tid}",{"language":"en-US"}))
+    details=lru_cache(maxsize=256)(lambda tid:tm.get(f"tv/{tid}",{"language":"en-US","append_to_response":"alternative_titles"}))
     try:
         seed=json.loads(Path("metadata/series-metadata.json").read_text())["entries"]
         art=json.loads(Path("metadata/backdrops.json").read_text())
