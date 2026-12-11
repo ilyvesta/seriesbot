@@ -1,0 +1,53 @@
+name: Consolidate release-verified identities and Office variants
+on:
+  push:
+    branches: [year-consolidation]
+    paths: ['.github/workflows/apply-release-pairs.yml','tools/apply_release_pairs.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  repair:
+    if: github.ref == 'refs/heads/year-consolidation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: series-year-consolidation-apply
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [release,office]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - uses: actions/checkout@v4
+        with:
+          ref: metadata-v179
+          path: metadata
+      - name: Check migration guards
+        run: |
+          python -m compileall -q tools/apply_release_pairs.py tools/apply_protected_years.py
+          python -m unittest -v test_protected_years test_year_consolidation
+          python - <<'PY'
+          from tools.apply_release_pairs import PAIRS,OFFICE_SLOTS,metadata_safe
+          from tools.apply_protected_years import release_candidate,journal_key
+          assert len(OFFICE_SLOTS)==10
+          for a,b,*_ in PAIRS:
+              r={'source_sid':a,'target_sid':b,'tmdb_id':7,'status':'verified_release_pair'}
+              assert release_candidate(r) and journal_key(r)=='releasepair179:'+a
+              assert not release_candidate(dict(r,target_sid='unknown'))
+              assert not metadata_safe({a:{'tmdb':7}}, {}, a,b,7)
+              assert metadata_safe({b:{'tmdb':7}}, {}, a,b,7)
+          PY
+      - name: Recheck production and apply journaled merges
+        run: python tools/apply_release_pairs.py ${{ matrix.mode }}
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI || secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI_2 || secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+          TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
