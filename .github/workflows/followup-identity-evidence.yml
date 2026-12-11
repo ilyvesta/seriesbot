@@ -1,0 +1,68 @@
+name: Parallel follow-up evidence and held spacing repair
+on:
+  push:
+    branches: [year-consolidation]
+    paths: ['.github/workflows/followup-identity-evidence.yml','tools/additional_identity_evidence.py','tools/apply_held_spacing.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  SERIES_MONGO_URI: ${{ secrets.SERIES_MONGO_URI }}
+  SERIES_MONGO_URI_2: ${{ secrets.SERIES_MONGO_URI_2 }}
+  SERIES_DB: ${{ secrets.SERIES_DB }}
+  SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+  TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
+jobs:
+  evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [office,release]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: spelling-identity-audit
+          run-id: 48739514399
+          github-token: ${{ github.token }}
+          path: spelling-audit
+      - run: python -m compileall -q tools/additional_identity_evidence.py
+      - run: python tools/additional_identity_evidence.py ${{ matrix.mode }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: additional-evidence-${{ matrix.mode }}
+          path: additional-evidence/
+  held-spacing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: series-year-consolidation-apply
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: spelling-identity-audit
+          run-id: 48739514399
+          github-token: ${{ github.token }}
+          path: spelling-audit
+      - uses: actions/checkout@v4
+        with:
+          ref: metadata-v179
+          path: metadata
+      - run: python -m compileall -q tools/apply_held_spacing.py && python -m unittest -v test_protected_years test_year_consolidation
+      - run: python tools/apply_held_spacing.py
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI || secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI_2 || secrets.SERIES_MONGO_URI_2 }}
