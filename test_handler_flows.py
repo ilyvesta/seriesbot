@@ -56,3 +56,31 @@ class HandlerFlows(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(_card_edit_intent(state,"res","other:1:720p","Different title",msg.photo))
         self.assertFalse(_card_edit_intent(state,"season","same:1",SeriesCard("Text only",None,"same"),msg.photo))
         self.assertFalse(_card_edit_intent(state,"show","other",SeriesCard("Different",state["card_photo"],"other"),msg.photo))
+
+    async def test_banner_round_trip_uses_real_callbacks_in_group_and_private(self):
+        from series_handlers import callback
+        from series_metadata import SeriesCard
+        from handlers import _supporter_show
+        for group in (False,True):
+            sid="same"; photo="https://example.test/banner.jpg"
+            cid=-1 if group else 1
+            state={"series_card":True,"card_sid":sid,"card_photo":photo,"origin":"direct","owner":1,"group":group}
+            msg=N(chat=N(id=cid,type="supergroup" if group else "private"),id=12,photo=N(file_id="cached"),caption="Title",edit_caption=AsyncMock(),edit_media=AsyncMock(),delete=AsyncMock(),reply_text=AsyncMock())
+            msg.edit_caption.return_value=msg
+            ctx=N(series_sessions={(cid,12):state},expiry={},watch=lambda *a:None,is_admin=lambda uid:False,settings=AsyncMock(return_value={}))
+            cb=N(message=msg,from_user=N(id=1),answer=AsyncMock())
+            client=N()
+            with patch("series_handlers._result_ttl",AsyncMock(return_value=7)),patch("series_handlers.resolution_screen",AsyncMock(return_value=("Episode files",[]))),patch("series_handlers.season_screen",AsyncMock(return_value=(SeriesCard("Quality selection",photo,sid),[]))),patch("series_handlers.episode_screen",AsyncMock(return_value=("Episode versions",[]))):
+                for head,arg in (("res","same:1:720p"),("respage","same:1:720p:20"),("ep","same:1:2"),("season","same:1"),("res","same:1:1080p"),("season","same:1")):
+                    self.assertTrue(await callback(ctx,client,cb,head,arg))
+                    self.assertEqual(list(ctx.series_sessions),[(cid,12)])
+                    self.assertEqual(state["card_sid"],sid)
+                self.assertEqual(msg.edit_caption.await_count,6)
+                msg.edit_media.assert_not_awaited()
+                msg.delete.assert_not_awaited()
+                msg.reply_text.assert_not_awaited()
+            show=AsyncMock(return_value=msg)
+            await _supporter_show(show,"Supporter")(SeriesCard("A show",photo,sid),[])
+            text=show.await_args.args[0]
+            self.assertEqual(text.sid,sid)
+            self.assertEqual(text.poster,photo)
