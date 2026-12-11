@@ -431,7 +431,7 @@ def _supporter_show(show, name):
         combined = prefix + text
         if hasattr(text, "poster"):
             from series_metadata import SeriesCard
-            combined = SeriesCard(combined, text.poster)
+            combined = SeriesCard(combined, text.poster, getattr(text,"sid",None))
         return await show(combined, rows)
     wrapped.source_message=getattr(show,"source_message",None)
     return wrapped
