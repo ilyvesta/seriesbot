@@ -30,3 +30,29 @@ class HandlerFlows(unittest.IsolatedAsyncioTestCase):
             settings["group_metadata_enabled"]=False
             group,_=await decorate(ctx,"id",1,"Example",[],True)
             self.assertEqual(group,"Example")
+
+    async def test_quality_navigation_keeps_same_photo_and_message(self):
+        from handlers import edit_of
+        from series_handlers import _card_edit_intent
+        from series_metadata import SeriesCard
+        state={"series_card":True,"card_sid":"same","card_photo":"https://example.test/banner.jpg"}
+        msg=N(photo=N(file_id="cached"),chat=N(id=-1,type=None),id=12,
+              edit_caption=AsyncMock(),edit_media=AsyncMock(),delete=AsyncMock(),reply_text=AsyncMock())
+        msg.edit_caption.return_value=msg
+        for head,arg,text in (
+            ("res","same:1:720p","Choose an episode"),
+            ("respage","same:1:720p:20","More episodes"),
+            ("season","same:1",SeriesCard("Choose a resolution",state["card_photo"],"same")),
+        ):
+            keep=_card_edit_intent(state,head,arg,text,msg.photo)
+            self.assertTrue(keep)
+            sent=await edit_of(msg,keep_photo=keep)(text,[])
+            self.assertEqual(sent.id,12)
+        self.assertEqual(msg.edit_caption.await_count,3)
+        msg.edit_media.assert_not_awaited()
+        msg.delete.assert_not_awaited()
+        msg.reply_text.assert_not_awaited()
+        self.assertFalse(_card_edit_intent(state,"backresults","","Results",msg.photo))
+        self.assertFalse(_card_edit_intent(state,"res","other:1:720p","Different title",msg.photo))
+        self.assertFalse(_card_edit_intent(state,"season","same:1",SeriesCard("Text only",None,"same"),msg.photo))
+        self.assertFalse(_card_edit_intent(state,"show","other",SeriesCard("Different",state["card_photo"],"other"),msg.photo))
