@@ -1,0 +1,30 @@
+name: Full catalogue integrity and remaining identity audit
+on:
+  push:
+    branches: [year-consolidation]
+    paths: ['.github/workflows/catalogue-integrity-final.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integrity-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Audit counts, alias integrity and remaining title groups
+        run: python tools/audit_catalogue_integrity_final.py
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: catalogue-integrity-final
+          path: integrity-audit/
+          if-no-files-found: error
