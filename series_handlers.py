@@ -229,6 +229,9 @@ async def search(ctx, client, show, uid: int, query: str, group: bool=False):
             t,r=await season_screen(ctx,sid,target_season,uid,group=group)
         else:
             t,r=await show_screen(ctx,sid,uid=uid,group=group)
+        if not hasattr(t,"poster"):
+            from series_metadata import decorate
+            t,r=await decorate(ctx,sid,uid,t,r,group)
         sent=await show(t,r)
         if sent:
             now=time.monotonic(); ctx.series_sessions={k:v for k,v in ctx.series_sessions.items() if v.get("until",0)>now}
@@ -1025,7 +1028,12 @@ _GROUP_NAV_HEADS = {
 
 # Only subviews whose callback explicitly names the same series may retain
 # that series artwork. Lists, preferences, and unrelated titles never inherit it.
-_CARD_SUBVIEWS={"res","respage","goto","range","continue","ep","jumpep","missing","missall","packs","specials","subs","subspage","movies"}
+_CARD_SUBVIEWS={"show","shows","season","jump","backshow","res","respage","goto","range","continue","ep","jumpep","missing","missall","packs","specials","subs","subspage","movies","save","pick","adminfiles"}
+def _card_sid_for_action(state,head,arg):
+    if head in _CARD_SUBVIEWS:return str(arg).split(":",1)[0]
+    if head in ("selpage","selchoose") and state and state.get("origin")=="selection":
+        return str(arg) if head=="selchoose" else state.get("sid")
+    return None
 
 def _card_edit_intent(state,head,arg,text,photo):
     if not state or not state.get("series_card") or not photo:return False
@@ -1033,7 +1041,7 @@ def _card_edit_intent(state,head,arg,text,photo):
     if not sid:return False
     if hasattr(text,"poster"):
         return bool(text.poster and getattr(text,"sid",None)==sid and text.poster==state.get("card_photo"))
-    return head in _CARD_SUBVIEWS and str(arg).split(":",1)[0]==sid
+    return _card_sid_for_action(state,head,arg)==sid
 
 @_timed("callback")
 async def callback(ctx,client,cb,head,arg):
@@ -1049,7 +1057,17 @@ async def callback(ctx,client,cb,head,arg):
             # alone fails on photos, leaving every button on Discover inert.
             # Non-card navigation must not retain a previous series poster.
             from series_metadata import SeriesCard
-            keep_photo=_card_edit_intent(state_cur,head,arg,text,getattr(msg,"photo",None)) and not new_photo and len(text)<=850
+            keep_photo=_card_edit_intent(state_cur,head,arg,text,getattr(msg,"photo",None)) and not new_photo
+            if keep_photo and len(text)>850:
+                # Preserve the result message even when optional metadata exceeds a caption.
+                # The complete file buttons remain in the inline keyboard.
+                from handlers import _plain
+                text=SeriesCard(_e(_plain(text)[:800]),state_cur["card_photo"],state_cur["card_sid"])
+            if not keep_photo and not hasattr(text,"poster") and not getattr(msg,"photo",None):
+                view_sid=_card_sid_for_action(state_cur,head,arg)
+                if view_sid and head not in ("save","pick","adminfiles","backshow"):
+                    from series_metadata import decorate
+                    text,rows=await decorate(ctx,view_sid,uid,text,rows,is_group_msg)
             if not keep_photo and not hasattr(text,"poster") and getattr(msg,"photo",None) and state_cur and state_cur.get("series_card"):
                 text=SeriesCard(text,new_photo)
             res = await edit_of(msg, new_photo=new_photo,keep_photo=keep_photo)(text, rows)
