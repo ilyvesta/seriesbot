@@ -1,0 +1,72 @@
+name: Catalogue closeout - guarded alias retirement and release regression
+on:
+  push:
+    branches: [year-consolidation]
+    paths: ['.github/workflows/catalogue-closeout-apply.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: catalogue-closeout-apply
+  cancel-in-progress: false
+jobs:
+  retire-isolated-aliases:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: exact-alias-recovery-evidence
+          run-id: 48894284820
+          github-token: ${{ github.token }}
+          path: closeout-evidence
+      - name: Test frozen scope and graph protection
+        run: |
+          python -m compileall -q tools/retire_closeout_aliases.py
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from tools.retire_closeout_aliases import frozen_candidates, terminal_for
+          rows=frozen_candidates(json.loads(Path("closeout-evidence/report.json").read_text()))
+          assert len(rows)==220
+          assert terminal_for("a",{"a":[{"sid":"b"}]})=="b"
+          assert terminal_for("a",{"a":[{"sid":"b"}],"b":[{"sid":"a"}]}) is None
+          assert terminal_for("a",{"a":[{"sid":"b"},{"sid":"c"}]}) is None
+          assert terminal_for("a",{"a":[{"sid":"b"}],"b":[{"sid":"b"}]})=="b"
+          PY
+      - name: Retire only revalidated isolated stale edges
+        run: python tools/retire_closeout_aliases.py
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+      - name: Verify catalogue after retirement
+        run: python tools/audit_catalogue_integrity_final.py
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: post-alias-retirement-integrity
+          path: integrity-audit/
+          if-no-files-found: error
+  release-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Compile and run all regression tests
+        run: python -m compileall -q . && python -m unittest discover -v -p 'test_*.py'
