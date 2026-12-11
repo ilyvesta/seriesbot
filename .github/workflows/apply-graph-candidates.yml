@@ -1,0 +1,100 @@
+name: Verify and consolidate ranked graph candidates
+on:
+  push:
+    branches: [year-consolidation]
+    paths: ['.github/workflows/apply-graph-candidates.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/year-consolidation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - uses: actions/checkout@v4
+        with:
+          ref: 90ca3b88211167f2a70acd43ef0a00434100ad9f
+          path: metadata
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 48847469576
+          github-token: ${{ github.token }}
+          pattern: catalogue-graph-*
+          path: graph-input
+      - name: Test graph safeguards
+        run: |
+          python -m compileall -q tools/verify_graph_candidates.py tools/apply_graph_verified.py tools/apply_protected_years.py
+          python -m unittest -v test_protected_years test_year_consolidation
+          python - <<'PY'
+          from tools.verify_graph_candidates import pairs
+          from tools.apply_protected_years import graph_candidate
+          from tools.apply_graph_verified import select
+          assert len(pairs("graph-input"))==289
+          r=dict(status="graph_verified_v1",source_sid="a"*12,target_sid="b"*12,tmdb_id=123,source_files=5,target_files=20,source_title="Example",target_title="Example",source_year=None,target_year=2020,premiere_year=2020,source_covered=5,source_anchor_slots=3,target_anchor_slots=3,method="all_source_evidence")
+          assert graph_candidate(r)
+          assert not graph_candidate(dict(r,source_covered=4))
+          assert not graph_candidate(dict(r,source_year=2001))
+          assert not graph_candidate(dict(r,source_anchor_slots=1))
+          assert len(select([r,dict(r,source_sid="c"*12)])[0])==1
+          assert len(select([r,dict(r,target_sid="c"*12)])[0])==0
+          assert len(select([r,dict(r,source_sid="b"*12,target_sid="c"*12)])[0])==0
+          PY
+      - name: Independently verify candidates and freeze file snapshots
+        run: python tools/verify_graph_candidates.py --shard ${{ matrix.shard }} --shards 4
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+          TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-graph-${{ matrix.shard }}
+          path: verified-graph/
+          if-no-files-found: error
+  apply:
+    needs: verify
+    if: github.ref == 'refs/heads/year-consolidation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    concurrency:
+      group: series-year-consolidation-apply
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - uses: actions/checkout@v4
+        with:
+          ref: 90ca3b88211167f2a70acd43ef0a00434100ad9f
+          path: metadata
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: verified-graph-*
+          path: graph-verified-input
+      - name: Apply nonconflicting verified pairs with private rollback journals
+        run: python tools/apply_graph_verified.py
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI || secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI_2 || secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: graph-apply-result
+          path: graph-apply-result/
