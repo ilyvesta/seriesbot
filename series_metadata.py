@@ -57,22 +57,23 @@ def lines(r,full=False):
     return s
 class SeriesCard(str):
     """Text plus explicit image intent; existing two-value screen API stays intact."""
-    def __new__(cls,text,photo=None):
+    def __new__(cls,text,photo=None,sid=None):
         obj=super().__new__(cls,text)
         obj.poster=photo
+        obj.sid=sid
         return obj
 
 async def decorate(ctx,sid,uid,text,rows,group=False):
-    if not await enabled(ctx,uid,group):return SeriesCard(text),rows
+    if not await enabled(ctx,uid,group):return SeriesCard(text,sid=sid),rows
     r=match(await ctx.series_catalog.get_show(sid))
-    if not r:return SeriesCard(text),rows
+    if not r:return SeriesCard(text,sid=sid),rows
     # Keep captions comfortably inside Telegram's 1024-character limit.
     addition="\n\n"+lines(r)
     if len(text)+len(addition)<=850:text+=addition
     from artwork import image_url,image_style
     settings=await ctx.settings() if hasattr(ctx,"settings") else {}
     images=not group or settings.get("group_images_enabled",True)
-    return SeriesCard(text,image_url(sid,r,image_style(settings,group)) if images and len(text)<=850 else None),rows
+    return SeriesCard(text,image_url(sid,r,image_style(settings,group)) if images and len(text)<=850 else None,sid=sid),rows
 async def information(ctx,sid,uid,group=False):
     d=await ctx.series_catalog.get_show(sid);r=match(d)
     if not r or not await enabled(ctx,uid,group):return "Series information is unavailable or hidden.",[[Btn("‹ Back to series",f"ss:show:{sid}")]],None
