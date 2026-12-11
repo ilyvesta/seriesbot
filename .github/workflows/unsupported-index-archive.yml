@@ -1,0 +1,43 @@
+name: Reversible unsupported-index archive
+on:
+  push:
+    branches: [year-consolidation]
+    paths: ['.github/workflows/unsupported-index-archive.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: series-year-consolidation-apply
+  cancel-in-progress: false
+jobs:
+  archive:
+    if: github.ref == 'refs/heads/year-consolidation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Verify protected formats and archive safeguards
+        run: |
+          python -m compileall -q tools/archive_unsupported_index.py
+          python -m unittest -v test_protected_years test_year_consolidation
+          python - <<'PY'
+          from tools.archive_unsupported_index import eligible
+          f={"name":"Example.S01E01.pdf","ext":"PDF","kind":"episode"}
+          assert eligible(f)
+          assert not eligible(dict(f,adopted=True))
+          assert not eligible(dict(f,manual_title=True))
+          assert not eligible(dict(f,ext="MKV"))
+          for e in ("srt","ass","idx","mkv","mp4","zip"):
+              assert not eligible(dict(f,name="Example.S01E01."+e,ext=e))
+          PY
+      - name: Journal and remove unsupported index entries only
+        run: python tools/archive_unsupported_index.py
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI || secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI_2 || secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
