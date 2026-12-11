@@ -128,6 +128,17 @@ def check_source(a,rule,src,dst,provider,tm,promos):
             named.add((s,e));continue
         if s not in provider["seasons"]:raise ValueError("provider_season_missing")
         eps=tm.season(tid,s)
+        if rule=="grey_moviesverse" and s==11 and e in (24,25):
+            # Same files as named Pahe episodes in the canonical identity;
+            # this release counts the double episode as two slots instead.
+            # Preserve source release numbering; do not infer a global renumber.
+            mid,size,label={24:(213948,276392044,"Time Stops"),25:(213949,263230214,"You're My Home")}[e]
+            if int(f["channel"])!=A or f["message_id"]!=mid or f["size"]!=size or eps.get(e-1,("", ""))[0]!=normalize(label):
+                raise ValueError("grey_numbering_variant_changed")
+            matches=[g for g in dst if ordinary(g) and slots(g)==(11,e-1) and g.get("size")==size and str(g.get("ext")).casefold()==str(f.get("ext")).casefold() and title_in_tail(g,label)]
+            if not matches:raise ValueError("grey_numbering_anchor_changed")
+            named.add((s,e))
+            continue
         if e not in eps:raise ValueError("provider_slot_missing")
         if title_in_tail(f,eps[e][0]):
             named.add((s,e));ordinary_named[s].add(e)
