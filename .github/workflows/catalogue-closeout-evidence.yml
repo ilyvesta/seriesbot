@@ -1,0 +1,114 @@
+name: Catalogue closeout - exact alias recovery and post-repair integrity
+on:
+  push:
+    branches: [year-consolidation]
+    paths: ['.github/workflows/catalogue-closeout-evidence.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  SERIES_MONGO_URI: ${{ secrets.SERIES_MONGO_URI }}
+  SERIES_MONGO_URI_2: ${{ secrets.SERIES_MONGO_URI_2 }}
+  SERIES_DB: ${{ secrets.SERIES_DB }}
+  SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+jobs:
+  exact-alias-recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Find exact reviewed recovery candidates without mutation
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from collections import Counter, defaultdict
+          from tools.preview_year_consolidation import connect, REFS
+          from alias_integrity import analyze, identity
+          from identity175 import VERIFIED, sid as canonical_sid
+          from normalize import normalize
+          dbs=connect()
+          try:
+              rows=[]; physical=defaultdict(list); counts=Counter()
+              for i,db in enumerate(dbs):
+                  rows.extend(dict(d,cluster=i) for d in db.series_show_aliases.find({},{"sid":1,"updated":1}))
+                  for d in db.series_shows.find({},{"title":1,"year":1,"manual_title":1,"count":1}):
+                      physical[d["_id"]].append(d)
+                  for d in db.series_files.aggregate([{"$group":{"_id":"$sid","n":{"$sum":1}}}],allowDiskUse=True):
+                      counts[d["_id"]]+=d["n"]
+              shows={k:v[0] for k,v in physical.items() if len(v)==1}
+              good,bad,_=analyze(rows,shows)
+              edges=defaultdict(list); incoming=defaultdict(set)
+              for r in rows:
+                  edges[r["_id"]].append(r)
+                  if r["_id"]!=r.get("sid"):
+                      incoming[r.get("sid")].add(r["_id"])
+              settings=[json.dumps(db.settings.find_one({"_id":"main"}) or {},default=str) for db in dbs]
+              results=[]; classes=Counter()
+              for source,reason in sorted(bad.items()):
+                  if reason!="missing terminal identity":
+                      continue
+                  target=None; why="unverified_hold"
+                  r=VERIFIED.get(source)
+                  if len(edges[source])!=1:
+                      why="duplicate_edge_hold"
+                  elif source in physical:
+                      d=shows.get(source)
+                      if d and not d.get("manual_title") and d.get("title") and canonical_sid(d["title"],d.get("year"))==source and counts[source]>0:
+                          why="live_canonical_source_detachment_candidate"
+                          target=source
+                      else:
+                          why="live_source_identity_hold"
+                  elif counts[source]:
+                      why="orphan_file_hold"
+                  elif r:
+                      t=r["target_sid"]; d=shows.get(t)
+                      if d and not d.get("manual_title") and counts[t]>0 and d.get("year")==r["target_year"] and normalize(d["title"])==normalize(r["target_title"]) and canonical_sid(d["title"],d.get("year"))==t and t not in bad and good.get(t,t)==t:
+                          why="exact_reviewed_manifest_candidate"
+                          target=t
+                      else:
+                          why="manifest_target_hold"
+                  if target:
+                      ids={source,target}
+                      if any(x in c for x in ids for c in settings):
+                          why="settings_reference_hold"
+                      elif any(db[col].find_one({key:{"$in":list(ids)}},{"_id":1}) for db in dbs for col,key in REFS):
+                          why="user_reference_hold"
+                      elif incoming[source]:
+                          why="upstream_alias_hold"
+                      elif any(db.series_files.find_one({"sid":{"$in":list(ids)},"$or":[{"adopted":True},{"manual_title":True}]},{"_id":1}) for db in dbs):
+                          why="manual_file_hold"
+                  classes[why]+=1
+                  results.append({"source":source,"proposed_target":target,"classification":why,"edge":edges[source],"incoming":len(incoming[source]),"source_title":shows.get(source,{}).get("title"),"target_title":shows.get(target,{}).get("title")})
+              out=Path("closeout-alias");out.mkdir(exist_ok=True)
+              summary={"aliases":len(rows),"valid":len(good),"unsafe":len(bad),"classified":len(results),"verified_manifest_entries":len(VERIFIED),"classes":dict(classes),"writes":0}
+              (out/"report.json").write_text(json.dumps({"summary":summary,"candidates":results},default=str,ensure_ascii=False,indent=2))
+              print("EXACT_ALIAS_SUMMARY",json.dumps(summary),flush=True)
+              print("EXACT_ALIAS_CANDIDATES",json.dumps([r for r in results if r["classification"].endswith("_candidate")][:100],default=str,ensure_ascii=False),flush=True)
+          finally:
+              for db in dbs:db.client.close()
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exact-alias-recovery-evidence
+          path: closeout-alias/
+          if-no-files-found: error
+  post-repair-integrity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python tools/audit_catalogue_integrity_final.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: post-repair-integrity
+          path: integrity-audit/
+          if-no-files-found: error
