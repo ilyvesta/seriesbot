@@ -41,7 +41,27 @@ LOKI_PREFIXES={"aab26bd0b450","1220cdabd945","5060d7f54530"}
 def loki_candidate(r):
     return r.get("status")=="verified_loki_production" and r.get("tmdb_id")==84958 and r["target_sid"] in LOKI_BASES and r["source_sid"] in (set(LOKI_BASES)|LOKI_PREFIXES) and r["source_sid"]!=r["target_sid"]
 
+def graph_candidate(r):
+    # This path accepts only frozen manifests from the independent graph
+    # verifier. All file preimages, exact identities and the provider proof
+    # are checked again by the ordinary protected merge machinery.
+    if r.get("status")!="graph_verified_v1":return False
+    a,b=r.get("source_sid"),r.get("target_sid")
+    if a==b or not all(isinstance(x,str) and len(x)==12 and all(c in "0123456789abcdef" for c in x) for x in (a,b)):return False
+    if type(r.get("tmdb_id")) is not int or r["tmdb_id"]<=0:return False
+    if r.get("method") not in ("all_source_evidence","unique_production_dual_anchors"):return False
+    n=r.get("source_files")
+    if type(n) is not int or not 1<=n<=250:return False
+    if type(r.get("target_files")) is not int or not 1<=r["target_files"]<=1500:return False
+    if r.get("source_year") is not None and r.get("source_year")!=r.get("premiere_year"):return False
+    if r.get("target_year") is not None and r.get("target_year")!=r.get("premiere_year"):return False
+    if not r.get("source_title") or not r.get("target_title") or r.get("source_covered")!=n:return False
+    if type(r.get("target_anchor_slots")) is not int or r["target_anchor_slots"]<2:return False
+    if type(r.get("source_anchor_slots")) is not int or r["source_anchor_slots"]<min(2,n):return False
+    return True
+
 def journal_key(r):
+    if graph_candidate(r):return "graphmerge179:"+r["source_sid"]
     if loki_candidate(r):return "loki179:"+r["source_sid"]
     if release_candidate(r):return "releasepair179:"+r["source_sid"]
     if r.get("status")=="explicit_office_variants":
@@ -166,8 +186,10 @@ async def prepare(dbs,r):
     shows=await rows_for(dbs,"series_shows",{"_id":{"$in":list(ids)}})
     if len(shows)!=2 or {d["_id"] for _,d in shows}!=ids:return "show_changed",None
     by={d["_id"]:(i,d) for i,d in shows};s,t=by[a][1],by[b][1]
-    if s.get("manual_title") or t.get("manual_title") or (s.get("year") is not None and not loki_candidate(r)) or canonical_sid(s["title"],s.get("year"))!=a or canonical_sid(t["title"],t.get("year"))!=b:return "identity_changed",None
-    if loki_candidate(r):
+    if s.get("manual_title") or t.get("manual_title") or (s.get("year") is not None and not (loki_candidate(r) or graph_candidate(r))) or canonical_sid(s["title"],s.get("year"))!=a or canonical_sid(t["title"],t.get("year"))!=b:return "identity_changed",None
+    if graph_candidate(r):
+        if (s["title"],s.get("year"),s["count"],t["title"],t.get("year"),t["count"])!=(r["source_title"],r.get("source_year"),r["source_files"],r["target_title"],r.get("target_year"),r["target_files"]):return "graph_identity_changed",None
+    elif loki_candidate(r):
         if t.get("year")!=LOKI_BASES[b] or s.get("year")!=LOKI_BASES.get(a):return "loki_identity_changed",None
     elif spacing_candidate(r):
         if t.get("year") is not None or normalize(s["title"]).replace(" ","")!=normalize(t["title"]).replace(" ",""):return "spacing_identity_changed",None
@@ -370,7 +392,7 @@ async def apply_group(fdb,dbs,r,fp,preflight):
         elif existing.get("sid")!=b or existing.get("year_merge")!=jid:raise RuntimeError("Protected alias conflict")
         if await references(dbs,a):raise RuntimeError("Late source reference")
         await verify_digest(dbs,j,complete=True)
-        await src.delete_one({"_id":a,"year":j["source_show"][1].get("year") if loki_candidate(r) else None,"manual_title":{"$ne":True}})
+        await src.delete_one({"_id":a,"year":j["source_show"][1].get("year") if (loki_candidate(r) or graph_candidate(r)) else None,"manual_title":{"$ne":True}})
         if await src.find_one({"_id":a}) or any([await db.series_files.count_documents({"sid":a}) for db in dbs]):raise RuntimeError("Protected source not retired")
         verify=await dst.find_one({"_id":b})
         if not verify or verify["count"]!=total or a not in verify.get("year_merge_sources",[]):raise RuntimeError("Protected target verification failed")
