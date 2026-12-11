@@ -22,6 +22,19 @@ from tools.apply_year_consolidation import rows_for,after_doc
 
 ALLOWED={"source_references_need_journal","target_only_references_safe","historical_alias_chain_safe"}
 PREFIX="protectedyear179:"
+SPACING_GROUPS={
+    frozenset(("fe273c0d25d3","d8b8b9159f68")):13905,
+    frozenset(("f8ce17eb5de9","8f6fa7d8ddcd")):13943,
+    frozenset(("46ba8865b2e6","171a57b7c179")):61381,
+    frozenset(("59bd1d8ec271","e70d66c48f43")):293155,
+    frozenset(("78731c15e1ca","4d6c3a448b4a")):86233,
+    frozenset(("343a958c205d","c1209794b4b8")):85385,
+}
+def spacing_candidate(r):
+    return r.get("status")=="verified_spacing_candidate" and SPACING_GROUPS.get(frozenset((r["source_sid"],r["target_sid"])))==r["tmdb_id"]
+def journal_key(r):
+    return ("spacing179:" if spacing_candidate(r) else PREFIX)+r["source_sid"]
+
 DIGEST_PAIRS={("7277b0a4d98d","227d07f81369"),("6721e6965f82","804fc9db678b")}
 FINAL_PAIRS={("4e395aebaa92","8a997b3e24bf"),("c72e4f3f357b","c2fdb605f8f0"),("441e59d6fdfb","3bc2bd56ffda")}
 TARGET_DIGEST_PAIR=("c72e4f3f357b","c2fdb605f8f0")
@@ -136,7 +149,10 @@ async def prepare(dbs,r):
     shows=await rows_for(dbs,"series_shows",{"_id":{"$in":list(ids)}})
     if len(shows)!=2 or {d["_id"] for _,d in shows}!=ids:return "show_changed",None
     by={d["_id"]:(i,d) for i,d in shows};s,t=by[a][1],by[b][1]
-    if s.get("manual_title") or t.get("manual_title") or s.get("year") is not None or type(t.get("year")) is not int or normalize(s["title"])!=normalize(t["title"]) or canonical_sid(s["title"],None)!=a or canonical_sid(t["title"],t["year"])!=b:return "identity_changed",None
+    if s.get("manual_title") or t.get("manual_title") or s.get("year") is not None or canonical_sid(s["title"],None)!=a or canonical_sid(t["title"],t.get("year"))!=b:return "identity_changed",None
+    if spacing_candidate(r):
+        if t.get("year") is not None or normalize(s["title"]).replace(" ","")!=normalize(t["title"]).replace(" ",""):return "spacing_identity_changed",None
+    elif type(t.get("year")) is not int or normalize(s["title"])!=normalize(t["title"]):return "identity_changed",None
     expected={(p["cluster"],p["uid"]):p["sha256"] for pp in r["snapshot"].values() for p in pp}
     files=await rows_for(dbs,"series_files",{"sid":{"$in":list(ids)}})
     if len(files)!=len(expected) or len({d["_id"] for _,d in files})!=len(files) or any(expected.get((i,d["_id"]))!=digest(d) for i,d in files) or any(sum(d["sid"]==x for _,d in files)!=by[x][1]["count"] for x in ids):return "file_snapshot_changed",None
@@ -275,7 +291,7 @@ async def retire_conflicts(dbs,j):
     await verify_conflicts(dbs,j)
 
 async def apply_group(fdb,dbs,r,fp,preflight):
-    a,b=r["source_sid"],r["target_sid"];jid=PREFIX+a;meta=dbs[1].series_maintenance
+    a,b=r["source_sid"],r["target_sid"];jid=journal_key(r);meta=dbs[1].series_maintenance
     async with fdb.catalogue_write("protectedyear179.group"):
         j=await meta.find_one({"_id":jid})
         if j:
