@@ -383,9 +383,6 @@ async def show_screen(ctx, sid, page=0, uid=None, back_results=False, back_disco
     if packs: rows.append([Btn(f"Season / series packs · {len(packs)}",f"ss:packs:{sid}")])
     movies=await ctx.series_catalog.show_movies(sid)
     if movies: rows.append([Btn(f"Movies · {len(movies)}",f"ss:movies:{sid}")])
-    if uid is not None:
-        prog=await ctx.series_catalog.get_progress(uid,sid)
-        if prog: rows.insert(0,[Btn(f"Continue: E{int(prog['episode']):02d}",f"ss:continue:{sid}")])
     # Only gaps between indexed seasons are requestable.
     if seasons:
         gaps=[n for n in range(seasons[0],seasons[-1]+1) if n not in set(seasons)] if seasons[0]<1900 else []
@@ -413,9 +410,6 @@ async def season_screen(ctx,sid,season,uid=None,back_results=False,back_discover
     if len(ordered_res)==1:
         t,r=await resolution_screen(ctx,sid,season,ordered_res[0] or "unknown",0,back_results=back_results,back_discover=back_discover)
         if uid is not None:
-            prog=await ctx.series_catalog.get_progress(uid,sid)
-            if prog and (int(prog.get("season",-1))==int(season) or (int(season)==1 and int(prog.get("season",-1))==0)):
-                r.insert(0,[Btn(f"Continue: E{int(prog['episode']):02d}",f"ss:continue:{sid}")])
             following=sid in await ctx.series_catalog.watchlist(uid)
             r.append([Btn("✅ Following · tap to unfollow" if following else "🔔 Follow this show",f"ss:save:{sid}")])
         if uid is not None and ctx.is_admin(uid) and not group:
@@ -433,10 +427,6 @@ async def season_screen(ctx,sid,season,uid=None,back_results=False,back_discover
         fs=categories[res]; eps={e for f in fs for e in f.episodes}
         rows.append([Btn(f"{res or 'Unknown'} · {len(eps)} episodes",f"ss:res:{sid}:{season}:{res or 'unknown'}")])
     for f in sorted(packs,key=_index_order,reverse=True)[:8]: rows.append([Btn(f"Pack · {_file_label(f)}"[:60],f"ss:file:{f.uid}")])
-    if uid is not None:
-        prog=await ctx.series_catalog.get_progress(uid,sid)
-        if prog and (int(prog.get('season',-1))==int(season) or (int(season)==1 and int(prog.get('season',-1))==0)):
-            rows.insert(0,[Btn(f"Continue: E{int(prog['episode']):02d}",f"ss:continue:{sid}")])
     specials=[f for f in files if getattr(f,"special",False)]
     if specials: rows.append([Btn(f"Specials / OVA · {len(specials)}",f"ss:specials:{sid}:{season}")])
     movies=await ctx.series_catalog.show_movies(sid)
@@ -894,14 +884,6 @@ async def discover_screen(ctx,which,uid):
             d=await ctx.series_catalog.get_show(sid)
             if d: rows.append(d)
         title=curated[0]["name"] if curated else (settings.get("series_picks_name") or "Editor picks")
-    elif which=="activity":
-        progress=[d async for d in ctx.series_catalog.progress.find({"uid":int(uid)}).sort("updated",-1).limit(15)]
-        buttons=[]
-        for p in progress:
-            d=await ctx.series_catalog.get_show(p["sid"])
-            if d:buttons.append([Btn(f"{d['title']} · S{p['season']:02d}E{p['episode']:02d}"[:60],f"ss:jumpep:{d['_id']}:{p['season']}:{p['episode']}")])
-        buttons.append([Btn("‹ Home","nav:home")])
-        return "<b>Recent activity</b>\n"+("Recently delivered episodes." if progress else "No recent episode deliveries yet."),buttons
     elif which=="mylist":
         sids=await ctx.series_catalog.watchlist(uid); rows=[]
         for sid in sids[:30]:
@@ -1009,9 +991,6 @@ async def deliver_file(ctx, client, chat_id: int, f, quiet=False):
         try: await ctx.store.schedule_delete(chat_id,sent.id,time.time()+minutes*60)
         except Exception: log.exception("could not schedule deletion for series file message %s",sent.id)
     await ctx.series_catalog.bump_hit(f.sid)
-    if f.episodes:
-        try: await ctx.series_catalog.save_progress(chat_id, f.sid, f.season, max(f.episodes), f.resolution)
-        except Exception: log.exception("could not save series progress")
     ctx.stats.add("f")
     try: await ctx.series_catalog.bump_user_stat(chat_id,"downloads")
     except Exception: pass
@@ -1028,7 +1007,7 @@ _GROUP_NAV_HEADS = {
 
 # Only subviews whose callback explicitly names the same series may retain
 # that series artwork. Lists, preferences, and unrelated titles never inherit it.
-_CARD_SUBVIEWS={"show","shows","season","jump","backshow","res","respage","goto","range","continue","ep","jumpep","missing","missall","packs","specials","subs","subspage","movies","save","pick","adminfiles"}
+_CARD_SUBVIEWS={"show","shows","season","jump","backshow","res","respage","goto","range","ep","jumpep","missing","missall","packs","specials","subs","subspage","movies","save","pick","adminfiles"}
 def _card_sid_for_action(state,head,arg):
     if head in _CARD_SUBVIEWS:return str(arg).split(":",1)[0]
     if head in ("selpage","selchoose") and state and state.get("origin")=="selection":
@@ -1217,7 +1196,9 @@ async def callback(ctx,client,cb,head,arg):
             await edit("<b>Preferences</b>\nSeries information: "+("Hidden" if hidden else "Shown")+"\nFile delivery and existing quality navigation are unchanged.",[[Btn("Show series information" if hidden else "Hide series information","ss:prefs:toggle")],[Btn("‹ Home","nav:home")]])
             await cb.answer();return True
         if head=="discover":
-            if arg in ("mylist","activity") and is_group_msg:
+            if arg=="activity":
+                await cb.answer("Recent activity has been retired. Use search or My List.",show_alert=True);return True
+            if arg=="mylist" and is_group_msg:
                 await cb.answer("Open SeriesBot privately for personal activity.",show_alert=True);return True
             settings=await ctx.settings()
             p_imgs=settings.get("page_images") or {}
@@ -1499,13 +1480,7 @@ async def callback(ctx,client,cb,head,arg):
                 st=ctx.series_sessions.get((msg.chat.id,msg.id),{}); t,r=await resolution_screen(ctx,sid,int(season),res,-1,int(lo),int(hi),back_results=st.get("origin")=="results",back_discover=st.get("discover_which") if st.get("origin")=="discover" else None)
             await edit(t,r); await cb.answer(); return True
         if head=="continue":
-            sid=arg; prog=await ctx.series_catalog.get_progress(uid,sid)
-            if not prog: await cb.answer("No saved progress.",show_alert=True); return True
-            season=int(prog["season"]); res=prog.get("resolution") or "unknown"; lo=int(prog["episode"])
-            if season==0 and await _show_seasons(ctx,sid)==[1]: season=1
-            _,items,_,by_ep=await _resolution_items(ctx,sid,season,res)
-            hi=max(by_ep) if by_ep else lo
-            st=ctx.series_sessions.get((msg.chat.id,msg.id),{}); t,r=await resolution_screen(ctx,sid,season,res,-1,lo,hi,back_results=st.get("origin")=="results",back_discover=st.get("discover_which") if st.get("origin")=="discover" else None); await edit(t,r); await cb.answer(); return True
+            await cb.answer("Continue has been retired. Open the show to choose an episode.",show_alert=True); return True
         if head=="ep":
             sid,season,ep=arg.split(":",2); st=ctx.series_sessions.get((msg.chat.id,msg.id),{}); t,r=await episode_screen(ctx,sid,int(season),int(ep),back_results=st.get("origin")=="results",back_discover=st.get("discover_which") if st.get("origin")=="discover" else None); await edit(t,r); await cb.answer(); return True
         if head=="season":
