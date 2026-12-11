@@ -1,0 +1,42 @@
+name: Catalogue-wide spelling and spacing identity audit
+on:
+  push:
+    branches: [year-consolidation]
+    paths: ['.github/workflows/spelling-identity-audit.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/year-consolidation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Validate candidate discovery
+        run: |
+          python -m compileall -q tools/spelling_identity_audit.py
+          python - <<'PY'
+          from tools.spelling_identity_audit import groups,typo_pairs
+          rows=[{'title':'Ao Ashi','_id':'a'},{'title':'Aoashi','_id':'b'},{'title':'Example Long Title','_id':'c'},{'title':'Example Long Ttle','_id':'d'},{'title':'The Office US','_id':'e'},{'title':'The Office UK','_id':'f'}]
+          assert len(groups(rows))==1 and groups(rows)[0][0]=='aoashi'
+          assert any(a=='examplelongtitle' and b=='examplelongttle' or b=='examplelongtitle' and a=='examplelongttle' for a,b,_,_ in typo_pairs(rows))
+          PY
+      - name: Read-only discovery and independent provider verification
+        run: python tools/spelling_identity_audit.py
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+          TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: spelling-identity-audit
+          path: spelling-audit/
+          if-no-files-found: warn
