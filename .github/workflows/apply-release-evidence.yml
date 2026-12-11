@@ -1,0 +1,64 @@
+name: Repair remaining catalogue using verified release evidence
+on:
+  push:
+    branches: [year-consolidation]
+    paths: ['.github/workflows/apply-release-evidence.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: series-year-consolidation-apply
+  cancel-in-progress: false
+jobs:
+  apply:
+    if: github.ref == 'refs/heads/year-consolidation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      SERIES_MONGO_URI: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI || secrets.SERIES_MONGO_URI }}
+      SERIES_MONGO_URI_2: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI_2 || secrets.SERIES_MONGO_URI_2 }}
+      SERIES_DB: ${{ secrets.SERIES_DB }}
+      SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+      TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Validate repair logic
+        run: |
+          python -m compileall -q tools/apply_release_evidence.py
+          python -m unittest -v test_protected_years test_year_consolidation
+          python - <<'PY'
+          from tools.apply_release_evidence import signature,korea_marker,bounds_agree
+          a=signature('The.Office.US.S04E01.1080p.BluRay.x265-RARBG.mp4','the office')
+          assert a and a==signature('The.Office.S04E01.1080p.BluRay.x265-RARBG.mp4','the office')
+          assert a!=signature('The.Office.S04E02.1080p.BluRay.x265-RARBG.mp4','the office')
+          assert a!=signature('The.Office.S04E01.720p.BluRay.x265-RARBG.mp4','the office')
+          assert not signature('The.Office.Movers.S04E01.mp4','the office')
+          assert korea_marker('[D&O].E01.Crash.Landing.on.You.mkv')
+          assert not korea_marker('Encounter.S01E01.mkv')
+          assert not bounds_agree({'bounds':{1:1},'episodes':{(1,1):'episode 1'}},1,[2])
+          PY
+          python tools/workflow_write_preflight.py
+      - name: Apply only independently corroborated destinations
+        run: python tools/apply_release_evidence.py
+      - name: Verify remaining counts without exposing user data
+        run: |
+          python - <<'PY'
+          import json
+          from tools.preview_year_consolidation import connect
+          from tools.apply_release_evidence import SOURCES,JID
+          dbs=connect()
+          for sid in sorted(SOURCES):
+              rows=[d for db in dbs for d in db.series_shows.find({'_id':sid})]
+              count=sum(db.series_files.count_documents({'sid':sid}) for db in dbs)
+              assert len(rows)==1 and rows[0]['count']==count
+              print('REMAINING_RELEASE_FILES',json.dumps({'sid':sid,'title':rows[0]['title'],'count':count}),flush=True)
+          j=dbs[1].series_maintenance.find_one({'_id':JID},{'status':1,'counts':1})
+          if j:
+              assert j['status']=='complete'
+              print('RELEASE_EVIDENCE_JOURNAL_COMPLETE',json.dumps(j['counts']),flush=True)
+          else:print('NO_ELIGIBLE_MOVES',flush=True)
+          PY
