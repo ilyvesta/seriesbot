@@ -1,0 +1,67 @@
+name: Batch Avatar disc repairs and catalogue contamination audit
+on:
+  push:
+    branches: [year-consolidation]
+    paths: ['.github/workflows/avatar-disc-and-contamination.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  disc-repair:
+    if: github.ref == 'refs/heads/year-consolidation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: series-year-consolidation-apply
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - uses: actions/checkout@v4
+        with:
+          ref: 90ca3b88211167f2a70acd43ef0a00434100ad9f
+          path: metadata
+      - name: Test reviewed cohort scope
+        run: |
+          python -m compileall -q tools/apply_avatar_disc_cohorts.py tools/audit_index_contamination.py
+          python -m unittest -v test_protected_years test_year_consolidation
+          python - <<'PY'
+          from tools.apply_avatar_disc_cohorts import SCOPE,COHORTS,matches,B
+          assert len(SCOPE)==210 and len(COHORTS)==5
+          f={"channel":B,"message_id":977529,"season":1,"episodes":[1],"name":"Avatar.The.Last.Airbender.S01E01.1080p.BluRay.x265.HEVC.6CH-.mkv"}
+          assert matches(f)
+          assert not matches(dict(f,episodes=[2]))
+          assert not matches(dict(f,channel=1))
+          PY
+      - name: Apply verified animation disc batches
+        run: python tools/apply_avatar_disc_cohorts.py
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI || secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI_2 || secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+          TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
+  contamination-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Count recurrent index defects across all shows
+        run: python tools/audit_index_contamination.py
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: catalogue-contamination-audit
+          path: contamination-audit/
+          if-no-files-found: error
