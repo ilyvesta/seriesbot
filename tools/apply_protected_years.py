@@ -114,7 +114,7 @@ def journal_key(r):
     return ("spacing179:" if spacing_candidate(r) else PREFIX)+r["source_sid"]
 
 DIGEST_PAIRS={("7277b0a4d98d","227d07f81369"),("6721e6965f82","804fc9db678b")}
-FINAL_PAIRS={("2ec293876412","70ec68b7cb25"),("4e395aebaa92","8a997b3e24bf"),("c72e4f3f357b","c2fdb605f8f0"),("441e59d6fdfb","3bc2bd56ffda")}
+FINAL_PAIRS={("1e80ae8a78f8","b33c5a4a9989"),("2ec293876412","70ec68b7cb25"),("4e395aebaa92","8a997b3e24bf"),("c72e4f3f357b","c2fdb605f8f0"),("441e59d6fdfb","3bc2bd56ffda")}
 TARGET_DIGEST_PAIR=("c72e4f3f357b","c2fdb605f8f0")
 POPULAR_TARGET_DIGEST_PAIRS={("c2f8e616921e","bac004a7e815"),("b889197abe2a","bac004a7e815"),("ba0b4345c5d6","bac004a7e815")}
 FINAL_DIGEST_PAIRS={TARGET_DIGEST_PAIR,*POPULAR_TARGET_DIGEST_PAIRS,("441e59d6fdfb","3bc2bd56ffda")}
