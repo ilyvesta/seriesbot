@@ -1,0 +1,65 @@
+name: Parallel catalogue identity review
+on:
+  push:
+    branches: [year-consolidation]
+    paths: ['.github/workflows/parallel-identity-review.yml','tools/parallel_identity_review.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  SERIES_MONGO_URI: ${{ secrets.SERIES_MONGO_URI }}
+  SERIES_MONGO_URI_2: ${{ secrets.SERIES_MONGO_URI_2 }}
+  SERIES_DB: ${{ secrets.SERIES_DB }}
+  SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+  TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
+jobs:
+  targeted:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q tools/parallel_identity_review.py
+      - run: python tools/parallel_identity_review.py targeted
+      - uses: actions/upload-artifact@v4
+        with:
+          name: targeted-remaining-review
+          path: parallel-review/
+  spelling:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: [0,1,2,3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: spelling-identity-audit
+          run-id: 48739514399
+          github-token: ${{ github.token }}
+          path: spelling-audit
+      - name: Verify typo classifier
+        run: |
+          python - <<'PY'
+          from tools.parallel_identity_review import distance_one
+          assert distance_one('abcdefghi','abcdefgxi')
+          assert distance_one('abcdefghi','abcdefgh')
+          assert not distance_one('abcdefghi','abcdxfghiX')
+          assert not distance_one('abcdefghi','abcdefghi')
+          PY
+      - run: python tools/parallel_identity_review.py typo --shard ${{ matrix.shard }} --shards 4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: typo-review-${{ matrix.shard }}
+          path: parallel-review/
