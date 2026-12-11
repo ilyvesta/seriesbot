@@ -366,7 +366,7 @@ def adopted_record(m, title, year, season, episode, aliases=None, promos=(), leg
     if not uid: return None
     name = (getattr(media, "file_name", None) or "").strip(); caption = (getattr(m, "caption", None) or "").strip()
     if unsupported_file(name): return None
-    res, source, codec, langs, tags = _meta(name + " " + caption
+    res, source, codec, langs, tags = _meta(name + " " + caption)
     ext = (name.rsplit(".", 1)[-1] if "." in name else "").lower() or None
     parsed = SeriesParsed(raw=name, kind="episode", show=title, year=year, season=int(season or 0), episodes=(int(episode),),
                           absolute=not season, resolution=res, source=source, codec=codec, languages=caption_languages(caption) or (),
