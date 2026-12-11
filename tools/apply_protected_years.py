@@ -1,7 +1,8 @@
 """Consolidate only reviewed reference-bearing whole identities.
 The original revalidation snapshots and protected classifications are required.
 All file and user-reference preimages remain in private MongoDB journals.
-No progress record is deleted or overwritten; collisions stop the group.
+By default collisions stop the group. Three specifically audited collisions
+retain canonical progress and archive both preimages before retiring source rows.
 """
 from __future__ import annotations
 import os,sys,json,hashlib,time,asyncio
@@ -22,9 +23,16 @@ from tools.apply_year_consolidation import rows_for,after_doc
 ALLOWED={"source_references_need_journal","target_only_references_safe","historical_alias_chain_safe"}
 PREFIX="protectedyear179:"
 DIGEST_PAIRS={("7277b0a4d98d","227d07f81369"),("6721e6965f82","804fc9db678b")}
+FINAL_PAIRS={("4e395aebaa92","8a997b3e24bf"),("c72e4f3f357b","c2fdb605f8f0"),("441e59d6fdfb","3bc2bd56ffda")}
+TARGET_DIGEST_PAIR=("c72e4f3f357b","c2fdb605f8f0")
+FINAL_DIGEST_PAIRS={TARGET_DIGEST_PAIR,("441e59d6fdfb","3bc2bd56ffda")}
+def has_digest(a,b):return (a,b) in DIGEST_PAIRS|FINAL_DIGEST_PAIRS
 
 def digest_rekey(rows,a,b,title,year):
     if not isinstance(rows,list) or any(not isinstance(x,dict) for x in rows):raise ValueError("Invalid digest list")
+    if (a,b)==TARGET_DIGEST_PAIR and not any(x.get("sid")==a for x in rows) and sum(x.get("sid")==b for x in rows)==1:
+        if any(x.get("sid")==b and (x.get("title")!=title or x.get("year")!=year) for x in rows):raise ValueError("Target digest identity mismatch")
+        return rows
     if sum(x.get("sid")==a for x in rows)!=1 or any(x.get("sid")==b for x in rows):raise ValueError("Digest collision")
     return [dict(x,sid=b,title=title,year=year) if x.get("sid")==a else x for x in rows]
 
@@ -69,6 +77,22 @@ def plan_refs(source,target,a,b):
         out.append({"collection":c,"cluster":i,"before":d,"after":fields})
     return out
 
+def split_conflicts(source,target,a,b):
+    """Match exactly one source and one target progress record, both archived."""
+    collisions=[];remaining=[]
+    for c,i,d in source:
+        matches=[(k,j,t) for k,j,t in target if k==c=="series_progress" and t["uid"]==d["uid"]]
+        if not matches:remaining.append((c,i,d));continue
+        if (a,b) not in FINAL_PAIRS or len(matches)!=1 or sum(k==c and t["uid"]==d["uid"] for k,_,t in source)!=1:
+            raise ValueError("progress collision")
+        _,j,t=matches[0]
+        if d["sid"]!=a or t["sid"]!=b or (i,d["_id"])==(j,t["_id"]):raise ValueError("Invalid progress identities")
+        if any(type(x.get("season")) is not int or type(x.get("episode")) is not int or not isinstance(x.get("updated"),(int,float)) for x in (d,t)):
+            raise ValueError("Unexpected progress schema")
+        collisions.append({"cluster":i,"before":d,"target_cluster":j,"target_before":t})
+    if len(collisions)!=1:raise ValueError("Audited collision count changed")
+    return remaining,collisions
+
 async def references(dbs,sid):
     return [(c,i,d) for c,k in REFS for i,db in enumerate(dbs) async for d in db[c].find({k:sid})]
 
@@ -107,7 +131,7 @@ async def alias_guard(dbs,a,b,journal=None):
 
 async def prepare(dbs,r):
     a,b=r["source_sid"],r["target_sid"]
-    ids={a,b};allow_digest=(a,b) in DIGEST_PAIRS;why=await protected(dbs,ids,allow_digest)
+    ids={a,b};allow_digest=has_digest(a,b);why=await protected(dbs,ids,allow_digest)
     if why:return why,None
     shows=await rows_for(dbs,"series_shows",{"_id":{"$in":list(ids)}})
     if len(shows)!=2 or {d["_id"] for _,d in shows}!=ids:return "show_changed",None
@@ -118,7 +142,11 @@ async def prepare(dbs,r):
     if len(files)!=len(expected) or len({d["_id"] for _,d in files})!=len(files) or any(expected.get((i,d["_id"]))!=digest(d) for i,d in files) or any(sum(d["sid"]==x for _,d in files)!=by[x][1]["count"] for x in ids):return "file_snapshot_changed",None
     why=await alias_guard(dbs,a,b)
     if why:return why,None
-    try:refplan=plan_refs(await references(dbs,a),await references(dbs,b),a,b)
+    conflicts=[]
+    try:
+        source,target=await references(dbs,a),await references(dbs,b)
+        if (a,b) in FINAL_PAIRS:source,conflicts=split_conflicts(source,target,a,b)
+        refplan=plan_refs(source,target,a,b)
     except ValueError as e:return str(e),None
     digest_plan=[]
     if allow_digest:
@@ -137,13 +165,14 @@ async def prepare(dbs,r):
             rec=replace(SeriesFile.from_doc(d),sid=b,show=t["title"],year=t["year"])
             moves.append({"cluster":i,"before":d,"after":{"sid":b,"show":t["title"],"year":t["year"],"dupe_key":duplicate_key(rec)}})
         else:target_proof.append({"cluster":i,"uid":d["_id"],"sha256":digest(d)})
-    return None,{"source":a,"target":b,"tmdb":r["tmdb_id"],"source_show":list(by[a]),"target_show":list(by[b]),"moves":moves,"target_proof":target_proof,"references":refplan,"digest_plan":digest_plan}
+    return None,{"source":a,"target":b,"tmdb":r["tmdb_id"],"source_show":list(by[a]),"target_show":list(by[b]),"moves":moves,"target_proof":target_proof,"references":refplan,"digest_plan":digest_plan,"progress_conflicts":conflicts}
 
 async def verify_pending(dbs,j):
     a,b=j["source"],j["target"]
-    why=await protected(dbs,{a,b},(a,b) in DIGEST_PAIRS)
+    why=await protected(dbs,{a,b},has_digest(a,b))
     if why:raise RuntimeError("Pending group protected: "+why)
     await verify_digest(dbs,j)
+    await verify_conflicts(dbs,j)
     why=await alias_guard(dbs,a,b,j)
     if why:raise RuntimeError("Pending alias guard: "+why)
     rows=await rows_for(dbs,"series_files",{"sid":{"$in":[a,b]}})
@@ -169,7 +198,7 @@ async def verify_pending(dbs,j):
 async def verify_digest(dbs,j,complete=False):
     a,b=j["source"],j["target"]
     plans=j.get("digest_plan",[])
-    if (a,b) in DIGEST_PAIRS:
+    if has_digest(a,b):
         if len(plans)!=1:raise RuntimeError("Missing digest journal")
     elif plans:raise RuntimeError("Unexpected digest journal")
     for i,db in enumerate(dbs):
@@ -196,6 +225,7 @@ async def migrate_digest(dbs,j):
 async def migrate_refs(dbs,j):
     a,b=j["source"],j["target"]
     planned={(x["collection"],x["cluster"],str(x["before"]["_id"])) for x in j["references"]}
+    planned|={("series_progress",x["cluster"],str(x["before"]["_id"])) for x in j.get("progress_conflicts",[])}
     live=await references(dbs,a)
     if any((c,i,str(d["_id"])) not in planned for c,i,d in live):raise RuntimeError("Late source reference; retained for recovery")
     for r in j["references"]:
@@ -215,7 +245,34 @@ async def migrate_refs(dbs,j):
             filt={"_id":d["_id"],"sids":d["sids"]}
         result=await col.update_one(filt,{"$set":r["after"]})
         if result.matched_count!=1 or await col.find_one({"_id":d["_id"]})!=expected:raise RuntimeError("Reference migration verification failed")
+    await retire_conflicts(dbs,j)
     if await references(dbs,a):raise RuntimeError("Source references remain")
+
+async def verify_conflicts(dbs,j):
+    a,b=j["source"],j["target"]
+    rows=j.get("progress_conflicts",[])
+    if len(rows)!=(1 if (a,b) in FINAL_PAIRS else 0):raise RuntimeError("Unexpected collision journal")
+    for x in rows:
+        d,t=x["before"],x["target_before"]
+        i,k=x["cluster"],x["target_cluster"]
+        if i not in (0,1) or k not in (0,1) or d["sid"]!=a or t["sid"]!=b or d["uid"]!=t["uid"]:raise RuntimeError("Invalid collision journal")
+        src=await rows_for(dbs,"series_progress",{"sid":a,"uid":d["uid"]})
+        dst=await rows_for(dbs,"series_progress",{"sid":b,"uid":d["uid"]})
+        if src and src!=[(i,d)]:raise RuntimeError("Source progress changed")
+        if len(dst)!=1 or dst[0][0]!=k or dst[0][1]["_id"]!=t["_id"]:raise RuntimeError("Target progress identity changed")
+        # Never overwrite canonical progress, even if user resumes during migration.
+        if src and dst!=[(k,t)]:raise RuntimeError("Target progress changed before source retirement")
+        if not src and await dbs[i].series_progress.find_one({"_id":d["_id"]}):raise RuntimeError("Source progress row reassigned unexpectedly")
+
+async def retire_conflicts(dbs,j):
+    await verify_conflicts(dbs,j)
+    for x in j.get("progress_conflicts",[]):
+        d=x["before"];col=dbs[x["cluster"]].series_progress
+        if not await col.find_one({"_id":d["_id"]}):continue
+        # Full preimage lives in verified private journal. Exact CAS, canonical row untouched.
+        result=await col.delete_one(d)
+        if result.deleted_count!=1:raise RuntimeError("Source progress CAS failed")
+    await verify_conflicts(dbs,j)
 
 async def apply_group(fdb,dbs,r,fp,preflight):
     a,b=r["source_sid"],r["target_sid"];jid=PREFIX+a;meta=dbs[1].series_maintenance
@@ -282,7 +339,7 @@ async def apply_group(fdb,dbs,r,fp,preflight):
         if not verify or verify["count"]!=total or a not in verify.get("year_merge_sources",[]):raise RuntimeError("Protected target verification failed")
         if await references(dbs,a):raise RuntimeError("Late reference after retirement; journal retained")
         await verify_digest(dbs,j,complete=True)
-        await meta.update_one({"_id":jid,"manifest":fp},{"$set":{"status":"complete","completed":time.time(),"moved":len(j["moves"]),"references_migrated":len(j["references"])}})
+        await meta.update_one({"_id":jid,"manifest":fp},{"$set":{"status":"complete","completed":time.time(),"moved":len(j["moves"]),"references_migrated":len(j["references"]),"progress_conflicts_archived":len(j.get("progress_conflicts",[]))}})
         return "applied",len(j["moves"])
 
 async def main():
