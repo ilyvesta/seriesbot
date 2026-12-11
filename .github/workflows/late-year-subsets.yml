@@ -1,0 +1,55 @@
+name: Apply explicit premiere-year release subsets
+on:
+  push:
+    branches: [year-consolidation]
+    paths: ['.github/workflows/late-year-subsets.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: series-year-consolidation-apply
+  cancel-in-progress: false
+jobs:
+  repair:
+    if: github.ref == 'refs/heads/year-consolidation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - uses: actions/checkout@v4
+        with:
+          ref: 90ca3b88211167f2a70acd43ef0a00434100ad9f
+          path: metadata
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 48884210313
+          github-token: ${{ github.token }}
+          name: late-year-production-evidence
+          path: audit-input
+      - name: Verify exact audit scope and test release syntax
+        run: |
+          python -m compileall -q tools/apply_late_year_subsets.py
+          python -m unittest -v test_protected_years test_year_consolidation
+          python - <<'PY'
+          from tools.apply_late_year_subsets import records,proof
+          assert len(records())==229
+          f={"name":"The.Flash.S06E01.2014.HDTV.@intermedia.mkv","season":6,"episodes":[1]}
+          r={"name":f["name"],"title":"The Flash","year":2014,"slot":[6,1]}
+          assert proof(f,r)
+          assert not proof(f,dict(r,year=2015))
+          assert not proof(f,dict(r,title="Flash Gordon"))
+          assert not proof(dict(f,episodes=[2]),r)
+          PY
+      - name: Revalidate and migrate reviewed subsets
+        run: python tools/apply_late_year_subsets.py
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI || secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI_2 || secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+          TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
