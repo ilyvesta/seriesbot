@@ -20,11 +20,26 @@ from normalize import normalize
 PAIRS=[('171a57b7c179','46ba8865b2e6',61381,206,'Black-ish',2014),('f8ce17eb5de9','8f6fa7d8ddcd',13943,195,'Beavis and Butt-head',1993)]
 
 def episode_label(name):
-    m=re.search(r'(?i)(?<![a-z0-9])s\d{1,3}e\d{1,4}[ ._-]+(.+?)\.(?:mp4|mkv|avi)$',name)
+    m=re.search(r'(?i)(?<![a-z0-9])s\d{1,3}e\d{1,4}(?:[ ._+\-]*e\d{1,4})*[ ._-]+(.+?)\.(?:mp4|mkv|avi)$',name)
     if not m:return ''
     t=m[1]
     if re.search(r'(?i)(?:\d{3,4}p|x26[45]|webrip|bluray|hdtv|@)',t):return ''
     return compact(t)
+
+# Audited spelling/truncation differences confined to the original 1993 show,
+# exact season and episode slots, and the two known catalogue identities.
+BEAVIS_TITLE_VARIANTS={
+    (2,(20,)):("Babies R Us","Babes 'R' Us"),
+    (4,(5,)):("They're Coming to Take Me Away Huh Huh","They're Coming to Take Me Away Huh"),
+    (4,(8,)):("Lets Clean Up","Let's Clean It Up"),
+    (4,(15,)):("Masame Blavatsky","Madame Blavatsky"),
+    (4,(28,)):("VS the Vending Machine","Beavis and Butt head vs the Vending"),
+    (5,(35,)):("Buttnicks","Buttniks"),
+}
+def beavis_title_match(se,eps,source,targets):
+    if source and source in targets:return True
+    pair=BEAVIS_TITLE_VARIANTS.get((se,eps))
+    return bool(pair and source==compact(pair[0]) and compact(pair[1]) in targets)
 
 def plan():
     dbs=__import__('tools.preview_year_consolidation',fromlist=['connect']).connect()
@@ -73,7 +88,7 @@ def plan():
                     # Same episode title in both already-verified catalogue
                     # identities, including season zero and split segments.
                     lab=episode_label(f.get('name') or '')
-                    if not lab or lab not in target_labels[(se,eps)]:
+                    if not beavis_title_match(se,eps,lab,target_labels[(se,eps)]):
                         holds['episode_title_disagreement']+=1;continue
                     anchors+=1
                 else:
