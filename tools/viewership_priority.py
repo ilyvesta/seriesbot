@@ -32,12 +32,12 @@ def parse_feed(raw):
         if key in seen:raise RuntimeError("Repeated weekly chart rank")
         seen.add(key)
         def number(k):
-            s=r[k].strip().replace(",","")
+            s=(r.get(k) or "").strip().replace(",","")
             if s.casefold() in ("","na","n/a","null","none"):return None
             v=int(s)
             if v<0:raise RuntimeError("Negative viewing value")
             return v
-        rows.append({"week":week,"category":r["category"],"rank":rank,"title":r["show_title"].strip(),"season":r["season_title"].strip(),"views":number("weekly_views"),"hours":number("weekly_hours_viewed")})
+        rows.append({"week":week,"category":r["category"],"rank":rank,"title":r["show_title"].strip(),"season":(r.get("season_title") or "").strip(),"views":number("weekly_views"),"hours":number("weekly_hours_viewed")})
     if not rows:raise RuntimeError("No TV chart records")
     return rows
 
@@ -56,6 +56,7 @@ def summarize(rows,latest):
                 values=[r[k] for r in active if r[k] is not None]
                 item[f"{k}_{w}w"]=sum(values) if values else None
                 item[f"{k}_rows_{w}w"]=len(values)
+                item[f"{k}_missing_rows_{w}w"]=len(active)-len(values)
         out.append(item)
     return out
 
@@ -104,7 +105,7 @@ def main():
     save("viewing-lanes.json",{k:[r["title"] for r in v] for k,v in lanes.items()})
     save("viewing-title-candidates.json",list(selected.values()))
     save("global-priority-retained.json",global_queue)
-    summary={"source":URL,"latest_week":latest.isoformat(),"retrieved_utc":dt.datetime.now(dt.timezone.utc).isoformat(),"coverage":"Netflix weekly TV Top 10 only; unranked views unknown","chart_records":len(rows),"distinct_title_labels":len(data),"selected_title_labels":len(selected),"local_title_matches":sum(bool(r["local_title_candidates"]) for r in selected.values()),"database_writes":0}
+    summary={"source":URL,"latest_week":latest.isoformat(),"retrieved_utc":dt.datetime.now(dt.timezone.utc).isoformat(),"coverage":"Netflix weekly TV Top 10 only; unranked views unknown","chart_records":len(rows),"missing_views_rows":sum(r["views"] is None for r in rows),"missing_hours_rows":sum(r["hours"] is None for r in rows),"distinct_title_labels":len(data),"selected_title_labels":len(selected),"local_title_matches":sum(bool(r["local_title_candidates"]) for r in selected.values()),"database_writes":0}
     save("summary.json",summary)
     for k,v in lanes.items():
         print("VIEWERSHIP_LANE",k,json.dumps([{"title":r["title"],"value":r[k],"local_candidates":len(r["local_title_candidates"]),"candidate_tmdb_ids":r["candidate_tmdb_ids"]} for r in v[:12]],ensure_ascii=False),flush=True)
