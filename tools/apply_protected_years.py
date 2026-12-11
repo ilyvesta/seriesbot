@@ -104,20 +104,23 @@ def plan_refs(source,target,a,b):
         out.append({"collection":c,"cluster":i,"before":d,"after":fields})
     return out
 
+def loki_base_pair(a,b):
+    return a!=b and a in LOKI_BASES and b in LOKI_BASES
+
 def split_conflicts(source,target,a,b):
     """Match exactly one source and one target progress record, both archived."""
     collisions=[];remaining=[]
     for c,i,d in source:
         matches=[(k,j,t) for k,j,t in target if k==c=="series_progress" and t["uid"]==d["uid"]]
         if not matches:remaining.append((c,i,d));continue
-        if (a,b) not in FINAL_PAIRS or len(matches)!=1 or sum(k==c and t["uid"]==d["uid"] for k,_,t in source)!=1:
+        if ((a,b) not in FINAL_PAIRS and not loki_base_pair(a,b)) or len(matches)!=1 or sum(k==c and t["uid"]==d["uid"] for k,_,t in source)!=1:
             raise ValueError("progress collision")
         _,j,t=matches[0]
         if d["sid"]!=a or t["sid"]!=b or (i,d["_id"])==(j,t["_id"]):raise ValueError("Invalid progress identities")
         if any(type(x.get("season")) is not int or type(x.get("episode")) is not int or not isinstance(x.get("updated"),(int,float)) for x in (d,t)):
             raise ValueError("Unexpected progress schema")
         collisions.append({"cluster":i,"before":d,"target_cluster":j,"target_before":t})
-    if len(collisions)!=1:raise ValueError("Audited collision count changed")
+    if len(collisions)!=(4 if loki_base_pair(a,b) else 1):raise ValueError("Audited collision count changed")
     return remaining,collisions
 
 async def references(dbs,sid):
@@ -179,7 +182,7 @@ async def prepare(dbs,r):
     conflicts=[]
     try:
         source,target=await references(dbs,a),await references(dbs,b)
-        if (a,b) in FINAL_PAIRS:source,conflicts=split_conflicts(source,target,a,b)
+        if (a,b) in FINAL_PAIRS or loki_base_pair(a,b):source,conflicts=split_conflicts(source,target,a,b)
         refplan=plan_refs(source,target,a,b)
     except ValueError as e:return str(e),None
     digest_plan=[]
@@ -285,7 +288,7 @@ async def migrate_refs(dbs,j):
 async def verify_conflicts(dbs,j):
     a,b=j["source"],j["target"]
     rows=j.get("progress_conflicts",[])
-    if len(rows)!=(1 if (a,b) in FINAL_PAIRS else 0):raise RuntimeError("Unexpected collision journal")
+    if len(rows)!=(4 if loki_base_pair(a,b) else 1 if (a,b) in FINAL_PAIRS else 0):raise RuntimeError("Unexpected collision journal")
     for x in rows:
         d,t=x["before"],x["target_before"]
         i,k=x["cluster"],x["target_cluster"]
