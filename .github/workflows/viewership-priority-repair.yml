@@ -34,6 +34,13 @@ jobs:
           assert by["Example"]["views_4w"]==150
           assert by["Other"]["views_4w"] is None
           assert rankings(result)["views_4w"][0]["title"]=="Example"
+          # Old feed rows can omit trailing fields entirely, not just use N/A.
+          header=raw.splitlines()[0]
+          historical=parse_feed(header+"\n2022-01-02\tTV (English)\t1\tOld Show\tSeason 1\t1000\n2022-01-02\tTV (English)\t2\tOther Old Show\n")
+          assert historical[0]["views"] is None and historical[0]["hours"]==1000
+          assert historical[1]["season"]=="" and historical[1]["views"] is None and historical[1]["hours"] is None
+          h=summarize(historical,historical[0]["week"])
+          assert all(x["views_4w"] is None and x["views_missing_rows_4w"]==1 for x in h)
           PY
       - name: Retrieve published viewing figures and prioritize catalogue checks
         run: python tools/viewership_priority.py
@@ -69,10 +76,11 @@ jobs:
           python -m compileall -q tools/apply_global_priority_extras.py tools/apply_protected_years.py
           python -m unittest -v test_protected_years test_year_consolidation
           python - <<'PY'
-          from tools.apply_protected_years import POPULAR_EXTRA_PAIRS,graph_candidate
+          from tools.apply_protected_years import POPULAR_EXTRA_PAIRS,graph_candidate,FINAL_PAIRS
           from tools.apply_global_priority_extras import TITLES
           assert len(POPULAR_EXTRA_PAIRS)==2 and sum(x[0] for x in POPULAR_EXTRA_PAIRS.values())==7
           assert set(TITLES)=={a for a,b in POPULAR_EXTRA_PAIRS}
+          assert ("1e80ae8a78f8","b33c5a4a9989") in FINAL_PAIRS
           PY
       - name: Apply verified high-demand repairs
         run: python tools/apply_global_priority_extras.py
