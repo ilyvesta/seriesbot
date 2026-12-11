@@ -36,7 +36,13 @@ RELEASE_PAIRS={("d0131aa573fc","68154c439e64"),("efb23dac6117","ec78e11da3aa")}
 def release_candidate(r):
     return r.get("status")=="verified_release_pair" and (r["source_sid"],r["target_sid"]) in RELEASE_PAIRS and type(r["tmdb_id"]) is int and r["tmdb_id"]>0
 
+LOKI_BASES={"a5b23f338648":None,"d00bb533731e":2021}
+LOKI_PREFIXES={"aab26bd0b450","1220cdabd945","5060d7f54530"}
+def loki_candidate(r):
+    return r.get("status")=="verified_loki_production" and r.get("tmdb_id")==84958 and r["target_sid"] in LOKI_BASES and r["source_sid"] in (set(LOKI_BASES)|LOKI_PREFIXES) and r["source_sid"]!=r["target_sid"]
+
 def journal_key(r):
+    if loki_candidate(r):return "loki179:"+r["source_sid"]
     if release_candidate(r):return "releasepair179:"+r["source_sid"]
     if r.get("status")=="explicit_office_variants":
         assert (r["source_sid"],r["target_sid"],r["tmdb_id"])==("847e9dc09f9f","52b9baa5fc35",2316)
@@ -157,8 +163,10 @@ async def prepare(dbs,r):
     shows=await rows_for(dbs,"series_shows",{"_id":{"$in":list(ids)}})
     if len(shows)!=2 or {d["_id"] for _,d in shows}!=ids:return "show_changed",None
     by={d["_id"]:(i,d) for i,d in shows};s,t=by[a][1],by[b][1]
-    if s.get("manual_title") or t.get("manual_title") or s.get("year") is not None or canonical_sid(s["title"],None)!=a or canonical_sid(t["title"],t.get("year"))!=b:return "identity_changed",None
-    if spacing_candidate(r):
+    if s.get("manual_title") or t.get("manual_title") or (s.get("year") is not None and not loki_candidate(r)) or canonical_sid(s["title"],s.get("year"))!=a or canonical_sid(t["title"],t.get("year"))!=b:return "identity_changed",None
+    if loki_candidate(r):
+        if t.get("year")!=LOKI_BASES[b] or s.get("year")!=LOKI_BASES.get(a):return "loki_identity_changed",None
+    elif spacing_candidate(r):
         if t.get("year") is not None or normalize(s["title"]).replace(" ","")!=normalize(t["title"]).replace(" ",""):return "spacing_identity_changed",None
     elif release_candidate(r):
         if t.get("year") is not None:return "release_identity_changed",None
@@ -359,7 +367,7 @@ async def apply_group(fdb,dbs,r,fp,preflight):
         elif existing.get("sid")!=b or existing.get("year_merge")!=jid:raise RuntimeError("Protected alias conflict")
         if await references(dbs,a):raise RuntimeError("Late source reference")
         await verify_digest(dbs,j,complete=True)
-        await src.delete_one({"_id":a,"year":None,"manual_title":{"$ne":True}})
+        await src.delete_one({"_id":a,"year":j["source_show"][1].get("year") if loki_candidate(r) else None,"manual_title":{"$ne":True}})
         if await src.find_one({"_id":a}) or any([await db.series_files.count_documents({"sid":a}) for db in dbs]):raise RuntimeError("Protected source not retired")
         verify=await dst.find_one({"_id":b})
         if not verify or verify["count"]!=total or a not in verify.get("year_merge_sources",[]):raise RuntimeError("Protected target verification failed")
