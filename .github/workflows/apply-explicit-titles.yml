@@ -1,0 +1,75 @@
+name: Repair explicit remaining series identities
+on:
+  push:
+    branches: [year-consolidation]
+    paths: ['.github/workflows/apply-explicit-titles.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: series-year-consolidation-apply
+  cancel-in-progress: false
+jobs:
+  repair:
+    if: github.ref == 'refs/heads/year-consolidation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - uses: actions/checkout@v4
+        with:
+          ref: metadata-v179
+          path: metadata
+      - name: Test existing migration safeguards and explicit evidence
+        run: |
+          python -m compileall -q tools/apply_explicit_titles.py tools/apply_protected_years.py
+          python -m unittest -v test_protected_years test_year_consolidation
+          python - <<'PY'
+          from tools.apply_explicit_titles import explicit_office,brew_shameless,named_suffix,title_key
+          from tools.apply_protected_years import journal_key
+          assert explicit_office('The.Office.US.S04E18E19.1080p.BluRay.mp4',4,[18,19])
+          assert not explicit_office('The.Office.UK.S04E18E19.mp4',4,[18,19])
+          assert not explicit_office('The.Office.US.S04E18E19.mp4',4,[19])
+          assert brew_shameless('@Brewfiles S02E11 Shameless US.mkv',2,[11])
+          assert not brew_shameless('@Brewfiles S02E11 Shameless UK.mkv',2,[11])
+          assert named_suffix('The_Office_US_S04E16_Did_I_Stutter_720p_WEBRip.mkv')==title_key('Did I Stutter?')
+          assert journal_key({'status':'explicit_office_variants','source_sid':'847e9dc09f9f','target_sid':'52b9baa5fc35','tmdb_id':2316})=='officevariant179:847e9dc09f9f'
+          PY
+      - name: Recheck and apply bounded targeted repair
+        run: python tools/apply_explicit_titles.py
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI || secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI_2 || secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+          TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
+      - name: Verify remaining live identities and reservation release
+        run: |
+          python - <<'PY'
+          import json
+          from tools.preview_year_consolidation import connect
+          from tools.apply_explicit_titles import SOURCES,OFFICE_US,US,OFFICE_OLD
+          dbs=connect()
+          for sid in sorted(SOURCES|{OFFICE_US,US}):
+              rows=[d for db in dbs for d in db.series_shows.find({'_id':sid})]
+              count=sum(db.series_files.count_documents({'sid':sid}) for db in dbs)
+              assert len(rows)<=1
+              if rows:assert rows[0]['count']==count
+              else:assert not count
+              print('EXPLICIT_LIVE_COUNT',json.dumps({'sid':sid,'title':rows[0]['title'] if rows else None,'count':count}),flush=True)
+          j=dbs[1].series_maintenance.find_one({'_id':'officevariant179:'+OFFICE_OLD},{'status':1,'moved':1})
+          if j:assert j['status']=='complete'
+          pending=dbs[1].series_maintenance.count_documents({'_id':{'$regex':'^targeted179:explicit-titles:'},'status':{'$ne':'complete'}})
+          assert not pending
+          lock=dbs[1]['_federation'].find_one({'_id':'catalogue_write'},{'operation':1})
+          print('EXPLICIT_RESERVATION_STATE',bool(lock),flush=True)
+          PY
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
