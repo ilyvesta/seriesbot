@@ -1,0 +1,43 @@
+name: Archive unsupported-only catalogue identities
+on:
+  push:
+    branches: [year-consolidation]
+    paths: ['.github/workflows/unsupported-only-archive.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: series-year-consolidation-apply
+  cancel-in-progress: false
+jobs:
+  archive:
+    if: github.ref == 'refs/heads/year-consolidation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - uses: actions/checkout@v4
+        with:
+          ref: 90ca3b88211167f2a70acd43ef0a00434100ad9f
+          path: metadata
+      - name: Test preservation safeguards
+        run: |
+          python -m compileall -q tools/archive_unsupported_only.py
+          python -m unittest -v test_protected_years test_year_consolidation
+          python - <<'PY'
+          from tools.archive_unsupported_only import eligible,EXTS
+          assert not EXTS & {"srt","ass","ssa","vtt","idx","sub","mkv","mp4","zip"}
+          f={"name":"Example.txt","ext":"TXT","kind":"pack"}
+          assert eligible(f) and not eligible(dict(f,manual_title=True))
+          PY
+      - name: Recheck references and archive unsupported-only entries
+        run: python tools/archive_unsupported_only.py
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI || secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI_2 || secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
