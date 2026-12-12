@@ -1,7 +1,7 @@
 name: Vesta v18 external schedule and catalogue reconciliation
 on:
   push:
-    branches: [v18]
+    branches: [main, v18]
     paths: ['.github/workflows/v18-external-schedule.yml']
   workflow_dispatch:
     inputs:
@@ -25,21 +25,17 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: v18
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: pip install -r requirements.txt
       - run: python -m compileall -q . && python -m unittest discover -v -p 'test_*.py'
   external-schedule:
-    if: github.event_name != 'schedule' || vars.VESTA_SERIES_SCHEDULE_ENABLED == 'true'
+    if: github.event_name != 'schedule' || vars.VESTA_SERIES_SCHEDULE_ENABLED != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: v18
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
