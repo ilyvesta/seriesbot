@@ -92,10 +92,16 @@ def edit_of(msg, new_photo=None, *, keep_photo=False):
         explicit_card = hasattr(text, "poster")
         desired = getattr(text, "poster", new_photo)
         text = _preserve_group_badge(msg, text)
-        if explicit_card and len(text)>950:
+        if keep_photo and getattr(msg, "photo", None):
+            # A same-series navigation action must never replace the message.
+            # Truncate only the caption, including any supporter prefix; keep every button.
+            if len(text.encode("utf-16-le")) // 2 > 950:
+                plain = _plain(text).encode("utf-16-le")[:1800].decode("utf-16-le", errors="ignore")
+                text = htmllib.escape(plain)
+        elif explicit_card and len(text)>950:
             desired = None
         # A series card owns its image, never inherit an unrelated welcome/show poster.
-        if explicit_card and getattr(msg, "photo", None) and not (keep_photo and len(text)<=950):
+        if explicit_card and getattr(msg, "photo", None) and not keep_photo:
             if desired and hasattr(msg, "edit_media"):
                 try:
                     from pyrogram.types import InputMediaPhoto
