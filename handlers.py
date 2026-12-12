@@ -692,8 +692,9 @@ async def deliver(ctx: Ctx, client, chat_id: int, rec: FileRec) -> bool:
         try:
             src = await client.get_messages(rec.ch, rec.mid)
             if not src or getattr(src, "empty", False) or not (getattr(src, "document", None) or getattr(src, "video", None) or getattr(src, "audio", None)):
-                await _drop(ctx, rec)
-                await client.send_message(chat_id, "That file is gone from the channel. Try another version.")
+                # Preserve the index even if the source message disappears.
+                log.warning("Source message missing; retained file index uid=%s", rec.uid)
+                await client.send_message(chat_id, "This file is currently unavailable from its storage channel. Its record has been retained for recovery. Try another version.")
                 return False
             try:
                 sent = await src.copy(chat_id, caption=cap, parse_mode=HTML, protect_content=bool(s.get("protect", False)),
