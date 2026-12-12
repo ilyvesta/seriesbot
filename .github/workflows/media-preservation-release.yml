@@ -1,4 +1,4 @@
-name: Vesta media preservation and release regression
+name: Vesta media preservation and release regression (verified lookup)
 on:
   push:
     branches: [main, v18]
