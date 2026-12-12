@@ -43,11 +43,13 @@ class FileRec:
     grp: str | None = None        # encoder / uploader (best guess from the filename)
     tags: tuple[str, ...] = ()
     ext: str | None = None
+    tg_file_id: str | None = None
 
 
 def _meta(r: FileRec) -> dict:
     return {"z": r.size, "r": r.res, "s": r.src, "l": list(r.langs), "n": r.name,
-            "k": r.codec, "g": r.grp, "t": list(r.tags), "x": r.ext}
+            "k": r.codec, "g": r.grp, "t": list(r.tags), "x": r.ext,
+            **({"tg_file_id":r.tg_file_id} if r.tg_file_id else {})}
 
 
 def _doc(r: FileRec) -> dict:
@@ -57,7 +59,7 @@ def _doc(r: FileRec) -> dict:
 def _rec(d: dict) -> FileRec:
     return FileRec(d["_id"], d["f"], d["c"], d["m"], d.get("z", 0), d.get("r"), d.get("s"),
                    tuple(d.get("l", ())), d.get("n", ""), d.get("k"), d.get("g"),
-                   tuple(d.get("t", ())), d.get("x"))
+                   tuple(d.get("t", ())), d.get("x"), d.get("tg_file_id"))
 
 
 def _today() -> str:
@@ -115,6 +117,7 @@ class MemoryStore:
                 old = self.files[r.uid]
                 for k in ("size", "res", "src", "langs", "name", "codec", "grp", "tags", "ext"):
                     setattr(old, k, getattr(r, k))
+                if r.tg_file_id:old.tg_file_id=r.tg_file_id
                 continue
             key = dupe_key(r.film, r.size, r.ext, r.langs)
             if r.size and (key in have or key in seen):
@@ -133,6 +136,9 @@ class MemoryStore:
 
     async def film_files(self, fid: str) -> list[FileRec]:
         return [r for r in self.files.values() if r.film == fid]
+
+    async def remember_media_id(self, uid: str, file_id: str) -> None:
+        if file_id and uid in self.files:self.files[uid].tg_file_id=file_id
 
     async def get_file(self, uid: str) -> FileRec | None:
         return self.files.get(uid)
@@ -550,6 +556,10 @@ class MongoStore:
 
     async def film_files(self, fid: str) -> list[FileRec]:
         return [_rec(d) async for d in self.db.files.find({"f": fid})]
+
+    async def remember_media_id(self, uid: str, file_id: str) -> None:
+        if file_id:
+            await self.db.files.update_one({"_id":uid},{"$set":{"tg_file_id":file_id}})
 
     async def get_file(self, uid: str) -> FileRec | None:
         d = await self.db.files.find_one({"_id": uid})
