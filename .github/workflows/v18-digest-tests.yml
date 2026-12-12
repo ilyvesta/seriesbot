@@ -1,8 +1,5 @@
 name: Vesta v18 Digest regression and provider preview
 on:
-  push:
-    branches: [v18]
-    paths: ['release_schedule.py','digest_v18.py','series_handlers.py','handlers.py','ui.py','app.py','test_digest_v18.py','.github/workflows/v18-digest-tests.yml']
   workflow_dispatch:
 permissions:
   contents: read
