@@ -1,0 +1,152 @@
+"""Vesta v18 schedule cache, daily briefing and 13:00 Digest deadline.
+
+Separate operational collection; no catalogue mutations. A persisted publication
+claim prevents duplicate sends across restart/overlapping workers. Uncertain
+Telegram delivery is held for manual review rather than retried automatically.
+"""
+import asyncio
+import html
+import logging
+import time
+from datetime import timedelta
+from pymongo.errors import DuplicateKeyError
+from release_schedule import local_now,due_cutoff,fetch_schedule,catalogue_status,rank_sids
+
+log=logging.getLogger(__name__)
+CACHE_TTL=6*3600
+MAX_AGE=24*3600
+
+def collection(ctx):
+    return ctx.store.db["series_digest_control"]
+
+async def snapshot(ctx):
+    row=await collection(ctx).find_one({"_id":"schedule"}) or {}
+    data=row.get("data") or {}
+    return data if data.get("schema")==1 and time.time()-float(data.get("fetched_at",0))<=MAX_AGE else {}
+
+async def refresh(ctx,now=None,force=False):
+    col=collection(ctx);old=await col.find_one({"_id":"schedule"}) or {}
+    if not force and time.time()-float((old.get("data") or {}).get("fetched_at",0))<CACHE_TTL:return old["data"]
+    from series_metadata import registry
+    from series_handlers import get_digest_shows
+    s=await ctx.settings();reg=registry();pinned=[]
+    for item in get_digest_shows(s):
+        sid=await ctx.series_catalog.resolve_alias(item["sid"])
+        if sid in reg:pinned.append(reg[sid]["tmdb"])
+    data=await fetch_schedule(now,pinned)
+    await col.update_one({"_id":"schedule"},{"$set":{"data":data}},upsert=True)
+    return data
+
+async def popularity_map(ctx):
+    from series_metadata import registry
+    by_id={r["tmdb"]:r["popularity"] for r in (await snapshot(ctx)).get("shows",[])}
+    return {sid:by_id[r["tmdb"]] for sid,r in registry().items() if r["tmdb"] in by_id}
+
+async def remember_selection(ctx,draft):
+    # Only explicit curation actions persist an override; opening a preview
+    # alone does not freeze automatic discovery or the publication window.
+    if draft["mode"]!="new":return
+    await collection(ctx).update_one({"_id":"draft"},{"$set":{
+        "since":float(draft["since"]),"day":local_now().date().isoformat(),
+        "included":list(draft.get("manual_included",[]))[:30],
+        "excluded":list(draft.get("manual_excluded",[]))[:300]}},upsert=True)
+
+async def saved_selection(ctx,since,now=None):
+    row=await collection(ctx).find_one({"_id":"draft"}) or {}
+    if row.get("day")!=local_now(now).date().isoformat() or row.get("since")!=float(since):return [],[]
+    return row.get("included",[]),row.get("excluded",[])
+
+def _lock(ctx):
+    if not hasattr(ctx,"digest_publish_lock"):ctx.digest_publish_lock=asyncio.Lock()
+    return ctx.digest_publish_lock
+
+async def publish(ctx,client,draft,send,now=None):
+    """One new post per Lagos day. Edits remain possible via existing control."""
+    async with _lock(ctx):
+        s=await ctx.store.settings()
+        if not s.get("series_digest_enabled") or not s.get("series_digest_channel"):return False,"Digest is disabled or not configured."
+        post=s.get("series_digest_post") or {};day=local_now(now).date().isoformat()
+        if draft["mode"]=="edit":
+            if not post.get("message_id") or float(draft["until"])<float(post.get("until") or 0):
+                return False,"The post changed. Refresh the preview."
+            return await send(ctx,client,draft)
+        if not draft.get("order"):return False,"Nothing selected."
+        if post.get("sent_at") and local_now(__import__("datetime").datetime.fromtimestamp(post["sent_at"],__import__("datetime").timezone.utc)).date().isoformat()==day:
+            return False,"Today's digest is already posted. Use Edit last post."
+        last=s.get("series_digest_last_cutoff")
+        if last is not None and float(last)!=float(draft["since"]):return False,"The digest window changed. Refresh the preview."
+        col=collection(ctx);key="publish:"+day
+        try:
+            await col.insert_one({"_id":key,"status":"pending","created":time.time(),"since":draft["since"],"until":draft["until"],"channel":s["series_digest_channel"]})
+        except DuplicateKeyError:return False,"Today's publication is already claimed; review the channel before retrying."
+        # A crash or unknown outcome leaves a durable hold. Never resend blindly.
+        ok,info=await send(ctx,client,draft)
+        await col.update_one({"_id":key,"status":"pending"},{"$set":{"status":"sent" if ok else "review","completed":time.time()}})
+        return ok,info
+
+async def deadline_tick(ctx,client,now=None):
+    from series_handlers import build_digest_draft,digest_publish
+    now=local_now(now);cutoff=due_cutoff(now)
+    s=await ctx.store.settings()
+    if cutoff is None or not s.get("series_digest_enabled") or not s.get("series_digest_channel") or not s.get("series_digest_deadline",True):return
+    day=now.date().isoformat();col=collection(ctx)
+    if await col.find_one({"_id":"publish:"+day}):return
+    post=s.get("series_digest_post") or {}
+    if post.get("sent_at") and local_now(__import__("datetime").datetime.fromtimestamp(post["sent_at"],__import__("datetime").timezone.utc)).date()==now.date():return
+    last=s.get("series_digest_last_cutoff")
+    since=float(last) if last is not None else cutoff-86400
+    if since>=cutoff:return
+    included,excluded=await saved_selection(ctx,since,now)
+    draft=await build_digest_draft(ctx,since,cutoff,"new",included)
+    order=[x for x in draft["entries"] if x not in excluded]
+    selected=rank_sids(draft["entries"],order)
+    # Preserve explicitly included available entries within the configured cap.
+    pinned=[x for x in selected if x in included]
+    chosen=pinned+[x for x in selected if x not in pinned][:max(0,draft["cap"]-len(pinned))]
+    draft["order"]=rank_sids(draft["entries"],chosen[:draft["cap"]])
+    if not draft["order"]:return
+    ok,info=await digest_publish(ctx,client,draft,now=now)
+    if not ok:
+        from handlers import notify_admins
+        await notify_admins(ctx,client,"Digest deadline could not publish: "+html.escape(info))
+
+async def briefing(ctx,client,data,now=None):
+    now=local_now(now)
+    if now.hour<8:return
+    col=collection(ctx);key="briefing:"+now.date().isoformat()
+    if await col.find_one({"_id":key}):return
+    rows=await catalogue_status(ctx,data,now)
+    groups=[("Missing releases","missing"),("Awaiting files","awaiting"),("Identity review / new releases","identity_review"),("Expected today","expected_today"),("Upcoming releases","upcoming")]
+    lines=["<b>Vesta · Series release briefing</b>","Dates from TMDB; availability verified against the catalogue."]
+    for label,status in groups:
+        subset=[r for r in rows if r["status"]==status]
+        lines.append(f"\\n<b>{label} ({len(subset)})</b>".replace("\\n","\n"))
+        by={}
+        for r in subset:by.setdefault((r["tmdb"],r["season"],r["air_date"],r["title"]),[]).append(r["episode"])
+        for (_,sn,day,title),eps in list(by.items())[:8]:
+            nums=", ".join(f"E{n:02d}" for n in sorted(set(eps))[:12])
+            lines.append(f"{html.escape(title[:90])} · S{sn:02d} {nums} · {day}")
+    try:await col.insert_one({"_id":key,"status":"pending","created":time.time()})
+    except DuplicateKeyError:return
+    from handlers import notify_admins
+    await notify_admins(ctx,client,"\n".join(lines)[:3800])
+    await col.update_one({"_id":key},{"$set":{"status":"attempted"}})
+
+async def run(ctx,client):
+    """Independent of search, indexing and counter flush. Refresh on bounded intervals."""
+    next_refresh=0;next_check=0
+    while not getattr(ctx,"shutting_down",False):
+        await asyncio.sleep(30)
+        if not getattr(ctx,"ready",False):continue
+        try:
+            s=await ctx.settings()
+            if s.get("series_schedule_enabled",True) and time.monotonic()>=next_refresh:
+                next_refresh=time.monotonic()+900
+                try:
+                    data=await refresh(ctx)
+                    await briefing(ctx,client,data)
+                except Exception:log.warning("Release schedule refresh/briefing unavailable",exc_info=True)
+            if time.monotonic()>=next_check:
+                next_check=time.monotonic()+60
+                await deadline_tick(ctx,client)
+        except Exception:log.exception("Digest control tick failed")
