@@ -83,11 +83,17 @@ async def publish(ctx,client,draft,send,now=None):
             await col.insert_one({"_id":key,"status":"pending","created":time.time(),"since":draft["since"],"until":draft["until"],"channel":s["series_digest_channel"]})
         except DuplicateKeyError:return False,"Today's publication is already claimed; review the channel before retrying."
         # A crash or unknown outcome leaves a durable hold. Never resend blindly.
-        ok,info=await send(ctx,client,draft)
+        try:
+            ok,info=await send(ctx,client,draft)
+        except Exception:
+            await col.update_one({"_id":key,"status":"pending"},{"$set":{"status":"review","completed":time.time()}})
+            log.warning("Digest publication outcome requires review")
+            return False,"Publication outcome requires review; check the channel before retrying."
         await col.update_one({"_id":key,"status":"pending"},{"$set":{"status":"sent" if ok else "review","completed":time.time()}})
         return ok,info
 
-async def deadline_tick(ctx,client,now=None):
+async def deadline_draft(ctx,now=None):
+    """Read-only planning shared by the local worker and external fallback."""
     from series_handlers import build_digest_draft,digest_publish
     now=local_now(now);cutoff=due_cutoff(now)
     s=await ctx.store.settings()
@@ -111,11 +117,21 @@ async def deadline_tick(ctx,client,now=None):
     draft["order"]=rank_sids(draft["entries"],chosen[:draft["cap"]])
     if not draft["order"]:
         ctx.digest_empty_check=time.monotonic()+300
-        return
+        return None
+    return draft
+
+async def deadline_tick(ctx,client,now=None):
+    from series_handlers import digest_publish
+    draft=await deadline_draft(ctx,now)
+    if not draft:return {"status":"nothing_due"}
     ok,info=await digest_publish(ctx,client,draft,now=now)
     if not ok:
-        from handlers import notify_admins
-        await notify_admins(ctx,client,"Digest deadline could not publish: "+html.escape(info))
+        # A concurrent winner is normal, not a delivery error.
+        row=await collection(ctx).find_one({"_id":"publish:"+local_now(now).date().isoformat()}) or {}
+        if row.get("status") not in ("pending","sent"):
+            from handlers import notify_admins
+            await notify_admins(ctx,client,"Digest deadline could not publish: "+html.escape(info))
+    return {"status":"sent" if ok else "not_sent"}
 
 async def briefing(ctx,client,data,now=None):
     now=local_now(now)
@@ -186,10 +202,15 @@ async def schedule_loop(ctx,client):
         await asyncio.sleep(870)
 
 async def deadline_loop(ctx,client):
+    registered=False
     while not getattr(ctx,"shutting_down",False):
         await asyncio.sleep(30)
         if not getattr(ctx,"ready",False):continue
-        try:await deadline_tick(ctx,client)
+        try:
+            if not registered and getattr(ctx,"bot_id",None):
+                await collection(ctx).update_one({"_id":"runtime"},{"$set":{"protocol":1,"bot_id":int(ctx.bot_id),"username":str(ctx.bot_username),"registered_at":time.time()}},upsert=True)
+                registered=True
+            await deadline_tick(ctx,client)
         except Exception:log.exception("Digest control tick failed")
 
 async def run(ctx,client):
