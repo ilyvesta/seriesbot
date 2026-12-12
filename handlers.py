@@ -4776,9 +4776,6 @@ async def stats_job(ctx: Ctx, client, tick: int = 60) -> None:
             if getattr(ctx,"series_catalog",None) is not None:
                 await ctx.series_catalog.flush_activity()
             await maybe_send_summary(ctx, client)
-            if getattr(ctx, "series_catalog", None) is not None and getattr(ctx, "ready", False):
-                import series_handlers
-                await series_handlers.maybe_send_series_digest(ctx, client)
         except Exception:
             log.exception("stats job failed")
 
