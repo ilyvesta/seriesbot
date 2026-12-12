@@ -158,14 +158,18 @@ async def catalogue_status(ctx,snapshot,now=None,grace_hours=24):
     """
     from series_metadata import registry,match
     from series_catalog import VIDEO_EXTS
-    reverse={r["tmdb"]:sid for sid,r in registry().items()}
+    from schedule_identity import binding_matches
+    seed=registry();extra=snapshot.get("bindings") or {}
+    reverse={r["tmdb"]:sid for sid,r in seed.items()}
+    for sid,b in extra.items():
+        if sid not in seed and b["tmdb"] not in reverse:reverse[b["tmdb"]]=sid
     result=[]
     for show in snapshot.get("shows",[]):
         tid=show["tmdb"];sid=reverse.get(tid)
         episodes=show.get("episodes",[])
         if not episodes:continue
         doc=await ctx.series_catalog.get_show(sid) if sid else None
-        verified=bool(doc and (match(doc) or {}).get("tmdb")==tid)
+        verified=bool(doc and ((match(doc) or {}).get("tmdb")==tid or (sid not in seed and binding_matches(doc,extra.get(sid),tid))))
         slots=set()
         if verified:
             for season in sorted({e["season"] for e in episodes}):
