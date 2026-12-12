@@ -17,7 +17,10 @@ CACHE_TTL=6*3600
 MAX_AGE=24*3600
 
 def collection(ctx):
-    return ctx.store.db["series_digest_control"]
+    from multidb import FederatedDB
+    db=ctx.store.db
+    # Stable physical home, independent of the federation active write target.
+    return (db.secondary if isinstance(db,FederatedDB) else db)["series_digest_control"]
 
 async def snapshot(ctx):
     row=await collection(ctx).find_one({"_id":"schedule"}) or {}
@@ -39,7 +42,7 @@ async def refresh(ctx,now=None,force=False):
 
 async def popularity_map(ctx):
     from series_metadata import registry
-    by_id={r["tmdb"]:r["popularity"] for r in (await snapshot(ctx)).get("shows",[])}
+    by_id={r["tmdb"]:r["popularity"] for r in (await snapshot(ctx)).get("shows",[]) if r.get("episodes") or r.get("pinned")}
     return {sid:by_id[r["tmdb"]] for sid,r in registry().items() if r["tmdb"] in by_id}
 
 async def remember_selection(ctx,draft):
@@ -91,6 +94,8 @@ async def deadline_tick(ctx,client,now=None):
     if cutoff is None or not s.get("series_digest_enabled") or not s.get("series_digest_channel") or not s.get("series_digest_deadline",True):return
     day=now.date().isoformat();col=collection(ctx)
     if await col.find_one({"_id":"publish:"+day}):return
+    # One bounded empty-window check per five minutes, not every 30 seconds.
+    if getattr(ctx,"digest_empty_check",0)>time.monotonic():return
     post=s.get("series_digest_post") or {}
     if post.get("sent_at") and local_now(datetime.fromtimestamp(post["sent_at"],timezone.utc)).date()==now.date():return
     last=s.get("series_digest_last_cutoff")
@@ -104,7 +109,9 @@ async def deadline_tick(ctx,client,now=None):
     pinned=[x for x in selected if x in included]
     chosen=pinned+[x for x in selected if x not in pinned][:max(0,draft["cap"]-len(pinned))]
     draft["order"]=rank_sids(draft["entries"],chosen[:draft["cap"]])
-    if not draft["order"]:return
+    if not draft["order"]:
+        ctx.digest_empty_check=time.monotonic()+300
+        return
     ok,info=await digest_publish(ctx,client,draft,now=now)
     if not ok:
         from handlers import notify_admins
@@ -115,9 +122,10 @@ async def briefing(ctx,client,data,now=None):
     if now.hour<8:return
     col=collection(ctx);key="briefing:"+now.date().isoformat()
     if await col.find_one({"_id":key}):return
-    rows=await catalogue_status(ctx,data,now)
+    rows=data.get("availability")
+    if rows is None:return  # only the external reconciler supplies a briefing snapshot
     groups=[("Missing releases","missing"),("Awaiting files","awaiting"),("Identity review / new releases","identity_review"),("Expected today","expected_today"),("Upcoming releases","upcoming")]
-    lines=["<b>Vesta · Series release briefing</b>","Dates from TMDB; availability verified against the catalogue."]
+    lines=["<b>Vesta · Series release briefing</b>","TMDB dates; catalogue availability as of the last scheduled refresh. Open the control panel to recheck."]
     for label,status in groups:
         subset=[r for r in rows if r["status"]==status]
         lines.append(f"\\n<b>{label} ({len(subset)})</b>".replace("\\n","\n"))
@@ -145,7 +153,7 @@ async def control_action(ctx,client,cb,show,act):
     data=await snapshot(ctx)
     rows=[[Btn("Back to Digest","sdg:menu")]]
     if not data:
-        await show("<b>Release schedule unavailable</b>\nConfigure TMDB_READ_TOKEN and allow the first background refresh. No missing releases are inferred from stale data.",rows)
+        await show("<b>Release schedule unavailable</b>\nThe external schedule refresh has not supplied a recent snapshot. No missing releases are inferred from stale data.",rows)
         await cb.answer();return
     await cb.answer("Checking indexed episodes…")
     items=await catalogue_status(ctx,data)
@@ -165,15 +173,15 @@ async def control_action(ctx,client,cb,show,act):
     await show("\n".join(lines),rows)
 
 async def schedule_loop(ctx,client):
-    """Provider refresh cannot delay the 1 PM publishing loop."""
+    """Read compact snapshots only. Never fetch TMDB from the bot host."""
     while not getattr(ctx,"shutting_down",False):
         await asyncio.sleep(30)
         if not getattr(ctx,"ready",False):continue
         try:
             s=await ctx.settings()
             if s.get("series_schedule_enabled",True):
-                data=await refresh(ctx)
-                await briefing(ctx,client,data)
+                data=await snapshot(ctx)
+                if data:await briefing(ctx,client,data)
         except Exception:log.warning("Release schedule refresh/briefing unavailable",exc_info=True)
         await asyncio.sleep(870)
 
