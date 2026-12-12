@@ -136,3 +136,63 @@ class HandlerFlows(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await callback(ctx,client,cb,"continue","example"))
         self.assertTrue(await callback(ctx,client,cb,"discover","activity"))
         self.assertEqual(cb.answer.await_count,2)
+
+    async def test_quality_navigation_recovers_evicted_banner_context(self):
+        from series_handlers import callback
+        from series_metadata import SeriesCard
+        from pyrogram.enums import ChatType
+        from ui import Btn
+        sid="0123456789ab"; photo="https://example.test/banner.jpg"
+        for group in (False,True):
+            cid=-1 if group else 1
+            msg=N(chat=N(id=cid,type=ChatType.SUPERGROUP if group else ChatType.PRIVATE),
+                  id=12,photo=N(file_id="cached"),caption="⭐ Supporter · Example\n\nTitle",
+                  reply_markup=N(inline_keyboard=[[N(callback_data=f"ss:res:{sid}:1:720p")]]),
+                  edit_caption=AsyncMock(),edit_media=AsyncMock(),delete=AsyncMock(),reply_text=AsyncMock())
+            msg.edit_caption.return_value=msg
+            ctx=N(series_sessions={},expiry={},watch=lambda *a:None,is_admin=lambda uid:False,
+                  settings=AsyncMock(return_value={}))
+            cb=N(message=msg,from_user=N(id=1),answer=AsyncMock())
+            rows=[[Btn("Episode", "ss:file:example"),Btn("Back",f"ss:season:{sid}:1")]]
+            with patch("series_handlers._result_ttl",AsyncMock(return_value=7)),patch("series_handlers.resolution_screen",AsyncMock(return_value=("Episode files",rows))),patch("series_handlers.season_screen",AsyncMock(return_value=(SeriesCard("Quality selection",photo,sid),rows))):
+                self.assertTrue(await callback(ctx,N(),cb,"res",f"{sid}:1:720p"))
+                state=ctx.series_sessions[(cid,12)]
+                self.assertEqual(state["card_sid"],sid)
+                self.assertEqual(state["owner"],None if group else 1)
+                self.assertTrue(await callback(ctx,N(),cb,"season",f"{sid}:1"))
+            self.assertEqual(msg.edit_caption.await_count,2)
+            msg.edit_media.assert_not_awaited()
+            msg.delete.assert_not_awaited()
+            msg.reply_text.assert_not_awaited()
+
+    async def test_caption_only_navigation_never_replaces_oversized_photo(self):
+        from handlers import edit_of,_plain
+        from series_metadata import SeriesCard
+        from pyrogram.enums import ChatType
+        from ui import Btn
+        msg=N(photo=N(file_id="cached"),chat=N(id=-1,type=ChatType.SUPERGROUP),id=12,
+              caption="⭐ Supporter · Example\n\nTitle",edit_caption=AsyncMock(),
+              edit_media=AsyncMock(),delete=AsyncMock(),reply_text=AsyncMock())
+        msg.edit_caption.return_value=msg
+        rows=[[Btn("Episode","ss:file:example")],[Btn("Back","ss:season:0123456789ab:1")]]
+        text=SeriesCard("<b>Episode files</b> "+"🎬 &amp; "*200,"https://example.test/banner.jpg","0123456789ab")
+        self.assertIs(await edit_of(msg,keep_photo=True)(text,rows),msg)
+        args=msg.edit_caption.await_args
+        self.assertLessEqual(len(_plain(args.args[0]).encode("utf-16-le"))//2,950)
+        self.assertIn("Supporter",_plain(args.args[0]))
+        self.assertEqual(len(args.kwargs["reply_markup"].inline_keyboard),2)
+        msg.edit_media.assert_not_awaited()
+        msg.delete.assert_not_awaited()
+        msg.reply_text.assert_not_awaited()
+
+    async def test_keyboard_recovery_does_not_inherit_unrelated_artwork(self):
+        from series_handlers import _recover_card_state,_card_edit_intent
+        from series_metadata import SeriesCard
+        sid="0123456789ab"; other="abcdef012345"
+        msg=N(photo=N(file_id="cached"),reply_markup=N(inline_keyboard=[[N(callback_data=f"ss:show:{sid}"),N(callback_data=f"ss:show:{other}")]]))
+        self.assertIsNone(_recover_card_state(None,msg,"show",sid))
+        msg.reply_markup=N(inline_keyboard=[[N(callback_data=f"ss:res:{sid}:1:720p"),N(callback_data=f"ss:res:{other}:1:720p")]])
+        self.assertIsNone(_recover_card_state(None,msg,"res",f"{sid}:1:720p"))
+        state={"series_card":True,"card_sid":sid,"card_photo":"cached"}
+        self.assertFalse(_card_edit_intent(state,"season",f"{sid}:1",SeriesCard("Hidden",None,sid),msg.photo))
+        self.assertFalse(_card_edit_intent(state,"show",other,SeriesCard("Other","image",other),msg.photo))
