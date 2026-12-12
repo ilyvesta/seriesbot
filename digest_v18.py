@@ -10,10 +10,9 @@ import logging
 import time
 from datetime import datetime, timezone
 from pymongo.errors import DuplicateKeyError
-from release_schedule import local_now,due_cutoff,fetch_schedule,catalogue_status,rank_sids
+from release_schedule import local_now,due_cutoff,catalogue_status,rank_sids
 
 log=logging.getLogger(__name__)
-CACHE_TTL=6*3600
 MAX_AGE=24*3600
 
 def collection(ctx):
@@ -25,20 +24,7 @@ def collection(ctx):
 async def snapshot(ctx):
     row=await collection(ctx).find_one({"_id":"schedule"}) or {}
     data=row.get("data") or {}
-    return data if data.get("schema")==1 and time.time()-float(data.get("fetched_at",0))<=MAX_AGE else {}
-
-async def refresh(ctx,now=None,force=False):
-    col=collection(ctx);old=await col.find_one({"_id":"schedule"}) or {}
-    if not force and time.time()-float((old.get("data") or {}).get("fetched_at",0))<CACHE_TTL:return old["data"]
-    from series_metadata import registry
-    from series_handlers import get_digest_shows
-    s=await ctx.settings();reg=registry();pinned=[]
-    for item in get_digest_shows(s):
-        sid=await ctx.series_catalog.resolve_alias(item["sid"])
-        if sid in reg:pinned.append(reg[sid]["tmdb"])
-    data=await fetch_schedule(now,pinned)
-    await col.update_one({"_id":"schedule"},{"$set":{"data":data}},upsert=True)
-    return data
+    return data if data.get("schema")==1 and 0<=time.time()-float(data.get("fetched_at",0))<=MAX_AGE else {}
 
 async def popularity_map(ctx):
     from series_metadata import registry
@@ -153,6 +139,7 @@ async def deadline_tick(ctx,client,now=None):
     if not ok:
         # A concurrent winner is normal, not a delivery error.
         row=await collection(ctx).find_one({"_id":"publish:"+local_now(now).date().isoformat()}) or {}
+        if row.get("status") in ("pending","sent"):return {"status":"already_claimed"}
         if row.get("status") not in ("pending","sent"):
             from handlers import notify_admins
             await notify_admins(ctx,client,"Digest deadline could not publish: "+html.escape(info))
@@ -178,7 +165,8 @@ async def briefing(ctx,client,data,now=None):
     try:await col.insert_one({"_id":key,"status":"pending","created":time.time()})
     except DuplicateKeyError:return
     from handlers import notify_admins
-    await notify_admins(ctx,client,"\n".join(lines)[:3800])
+    while len("\n".join(lines))>3800:lines.pop()
+    await notify_admins(ctx,client,"\n".join(lines))
     await col.update_one({"_id":key},{"$set":{"status":"attempted"}})
 
 async def control_action(ctx,client,cb,show,act):
