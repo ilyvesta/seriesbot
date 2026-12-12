@@ -167,3 +167,24 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             await client.send_message(-100,"Example")
         client.request.assert_awaited_once()
+
+    async def test_schedule_binding_requires_unique_dated_catalogue_and_provider(self):
+        from schedule_identity import candidate,exact_provider,binding_matches
+        from series_catalog import show_id
+        show={"title":"Example","tmdb":42,"first_air_date":"2020-01-01"}
+        sid=show_id("Example",2020)
+        doc={"_id":sid,"title":"Example","year":2020,"count":4}
+        self.assertEqual(candidate(show,[doc],{}),doc)
+        self.assertIsNone(candidate(show,[doc,dict(doc,year=None)],{}))
+        self.assertIsNone(candidate(show,[dict(doc,year=None)],{}))
+        self.assertIsNone(candidate(show,[doc],{sid:{"tmdb":43}}))
+        b={"sid":sid,"title":"Example","year":2020,"tmdb":42}
+        self.assertTrue(binding_matches(doc,b,42))
+        self.assertFalse(binding_matches(dict(doc,year=2021),b,42))
+        result={"id":42,"name":"Example","first_air_date":"2020-01-01"}
+        api=N(get=AsyncMock(return_value={"results":[result],"total_pages":1}))
+        self.assertTrue(await exact_provider(api,show))
+        api.get.return_value={"results":[result,dict(result,id=43)],"total_pages":1}
+        self.assertFalse(await exact_provider(api,show))
+        api.get.return_value={"results":[result],"total_pages":4}
+        self.assertFalse(await exact_provider(api,show))
