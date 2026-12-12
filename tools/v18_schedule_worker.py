@@ -18,7 +18,9 @@ from multidb import FederatedDB
 from series_catalog import MongoSeriesCatalog
 from series_handlers import get_digest_shows
 from series_metadata import registry
-from release_schedule import fetch_schedule,catalogue_status,local_now
+from release_schedule import fetch_schedule,catalogue_status,local_now,TMDB
+from schedule_identity import expand_bindings
+import aiohttp
 from digest_v18 import collection
 
 async def main(apply=False):
@@ -39,6 +41,10 @@ async def main(apply=False):
         data=await fetch_schedule(pinned=pinned)
         if not data.get("shows") or not any(s["episodes"] for s in data["shows"]):
             raise RuntimeError("Empty schedule; previous cache retained")
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
+            api=TMDB(session,os.environ["TMDB_READ_TOKEN"])
+            data["bindings"],data["binding_summary"]=await asyncio.wait_for(expand_bindings(cat,data["shows"],reg,api),timeout=180)
+            data["request_count"]+=api.calls
         data["availability"]=await catalogue_status(ctx,data)
         data["reconciled_at"]=local_now().timestamp()
         encoded=BSON.encode({"_id":"schedule","data":data})
@@ -46,7 +52,7 @@ async def main(apply=False):
         counts=Counter(r["status"] for r in data["availability"])
         summary={"shows":len(data["shows"]),"episodes":len(data["availability"]),"statuses":dict(counts),
                  "verified_episode_identities":sum(bool(r["sid"]) for r in data["availability"]),
-                 "request_count":data["request_count"],"cache_bytes":len(encoded),"catalogue_writes":0,
+                 "new_schedule_bindings":len(data["bindings"]),"binding_summary":data["binding_summary"],"request_count":data["request_count"],"cache_bytes":len(encoded),"catalogue_writes":0,
                  "telegram_posts":0,"cache_written":False,
                  "top":[{"title":s["title"],"popularity":s["popularity"],"episodes":len(s["episodes"])} for s in data["shows"][:10]]}
         if apply:
