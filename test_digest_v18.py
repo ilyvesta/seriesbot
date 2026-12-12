@@ -188,3 +188,16 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await exact_provider(api,show))
         api.get.return_value={"results":[result],"total_pages":4}
         self.assertFalse(await exact_provider(api,show))
+
+    async def test_late_scheduled_episode_is_newsworthy_without_reannouncing_versions(self):
+        from series_handlers import scheduled_digest_summary
+        async def cursor(rows):
+            for r in rows:yield r
+        cat=N(files=N(find=lambda *a,**k:cursor([{"episodes":[6],"name":"Example S01E06.mkv","ext":"mkv"},{"episodes":[5],"name":"Example S01E05.srt","ext":"srt"}])))
+        records=[N(season=1,kind="episode",special=False,episodes=[5,6,7]),N(season=2,kind="episode",special=False,episodes=[1])]
+        summary=await scheduled_digest_summary(cat,"example",records,{(1,5),(1,6),(2,1)},1)
+        self.assertIn("S01",summary)
+        self.assertIn("05",summary)
+        self.assertIn("S02",summary)
+        self.assertNotIn("06",summary)
+        self.assertNotIn("07",summary)
