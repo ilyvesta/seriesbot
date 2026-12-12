@@ -1022,6 +1022,7 @@ class MongoSeriesCatalog:
     async def remember_media_id(self,uid,file_id):
         if file_id:await self.files.update_one({"_id":uid},{"$set":{"tg_file_id":file_id}})
 
+    @_catalogue_mutation
     async def remove_file(self,uid):
         d=await self.files.find_one_and_delete({"_id":uid})
         if not d: return None
