@@ -1014,12 +1014,36 @@ def _card_sid_for_action(state,head,arg):
         return str(arg) if head=="selchoose" else state.get("sid")
     return None
 
+def _recover_card_state(state,msg,head,arg):
+    """Recover same-show context from the current keyboard after session eviction.
+    Generic welcome/discover images and multi-show search results are not evidence.
+    Never infer ownership of an old group message from the person clicking it.
+    """
+    if not getattr(msg,"photo",None) or (state and state.get("series_card")):
+        return state
+    sid=_card_sid_for_action(state,head,arg)
+    if not sid or not re.fullmatch(r"[a-f0-9]{12}",sid):
+        return state
+    anchors=set()
+    for row in getattr(getattr(msg,"reply_markup",None),"inline_keyboard",None) or []:
+        for btn in row:
+            data=getattr(btn,"callback_data",None) or ""
+            parts=data.split(":")
+            if len(parts)>=3 and parts[0]=="ss" and parts[1] in (_CARD_SUBVIEWS-{"show","backshow","save","pick"}):
+                if re.fullmatch(r"[a-f0-9]{12}",parts[2]):anchors.add(parts[2])
+    if anchors!={sid}:
+        return state
+    recovered=dict(state or {})
+    recovered.update(series_card=True,card_sid=sid,card_photo=getattr(msg.photo,"file_id",None))
+    return recovered
+
 def _card_edit_intent(state,head,arg,text,photo):
     if not state or not state.get("series_card") or not photo:return False
     sid=state.get("card_sid")
     if not sid:return False
     if hasattr(text,"poster"):
-        return bool(text.poster and getattr(text,"sid",None)==sid and text.poster==state.get("card_photo"))
+        return bool(text.poster and getattr(text,"sid",None)==sid)
+    if head=="backshow" and state.get("origin")=="results":return False
     return _card_sid_for_action(state,head,arg)==sid
 
 @_timed("callback")
@@ -1036,12 +1060,8 @@ async def callback(ctx,client,cb,head,arg):
             # alone fails on photos, leaving every button on Discover inert.
             # Non-card navigation must not retain a previous series poster.
             from series_metadata import SeriesCard
-            keep_photo=_card_edit_intent(state_cur,head,arg,text,getattr(msg,"photo",None)) and not new_photo
-            if keep_photo and len(text)>850:
-                # Preserve the result message even when optional metadata exceeds a caption.
-                # The complete file buttons remain in the inline keyboard.
-                from handlers import _plain
-                text=SeriesCard(_e(_plain(text)[:800]),state_cur["card_photo"],state_cur["card_sid"])
+            card_state=_recover_card_state(state_cur,msg,head,arg)
+            keep_photo=_card_edit_intent(card_state,head,arg,text,getattr(msg,"photo",None)) and not new_photo
             if not keep_photo and not hasattr(text,"poster") and not getattr(msg,"photo",None):
                 view_sid=_card_sid_for_action(state_cur,head,arg)
                 if view_sid and head not in ("save","pick","adminfiles","backshow"):
@@ -1055,6 +1075,11 @@ async def callback(ctx,client,cb,head,arg):
             sessions = getattr(ctx,"series_sessions",{})
             old_key=(msg.chat.id,msg.id)
             old_state=sessions.get(old_key)
+            if keep_photo and card_state is not state_cur:
+                if old_state is None:
+                    old_state={"origin":"direct","owner":None if is_group_msg else uid,"group":is_group_msg}
+                    sessions[old_key]=old_state
+                old_state.update({k:card_state[k] for k in ("series_card","card_sid","card_photo")})
             if old_state is None and hasattr(text,"poster") and text.poster and getattr(text,"sid",None):
                 old_state={"origin":"direct","owner":uid,"group":is_group_msg}
                 sessions[old_key]=old_state
