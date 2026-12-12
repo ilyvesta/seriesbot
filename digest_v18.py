@@ -42,8 +42,15 @@ async def refresh(ctx,now=None,force=False):
 
 async def popularity_map(ctx):
     from series_metadata import registry
-    by_id={r["tmdb"]:r["popularity"] for r in (await snapshot(ctx)).get("shows",[]) if r.get("episodes") or r.get("pinned")}
-    return {sid:by_id[r["tmdb"]] for sid,r in registry().items() if r["tmdb"] in by_id}
+    from schedule_identity import binding_matches
+    data=await snapshot(ctx);seed=registry()
+    by_id={r["tmdb"]:r["popularity"] for r in data.get("shows",[]) if r.get("episodes") or r.get("pinned")}
+    scores={sid:by_id[r["tmdb"]] for sid,r in seed.items() if r["tmdb"] in by_id}
+    # Revalidate only schedule extensions that are actually present in the current pool.
+    for sid,b in (data.get("bindings") or {}).items():
+        if sid not in seed and b["tmdb"] in by_id and binding_matches(await ctx.series_catalog.get_show(sid),b,b["tmdb"]):
+            scores[sid]=by_id[b["tmdb"]]
+    return scores
 
 async def remember_selection(ctx,draft):
     # Only explicit curation actions persist an override; opening a preview
