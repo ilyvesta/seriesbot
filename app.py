@@ -224,7 +224,8 @@ async def main() -> None:
             except Exception:
                 log.warning("could not send the startup message to the admin", exc_info=True)
             await handlers.resume_audit(ctx, client)
-    tasks = [asyncio.create_task(boot()), asyncio.create_task(startup_maintenance(ctx, client)), asyncio.create_task(handlers.requests_job(ctx, client)),
+    from digest_v18 import run as digest_control_job
+    tasks = [asyncio.create_task(digest_control_job(ctx, client)), asyncio.create_task(boot()), asyncio.create_task(startup_maintenance(ctx, client)), asyncio.create_task(handlers.requests_job(ctx, client)),
              asyncio.create_task(handlers.sweeper(ctx, client)), asyncio.create_task(handlers.stats_job(ctx, client)),
              asyncio.create_task(handlers.index_worker(ctx, client)),
              asyncio.create_task(handlers.watchdog(ctx, client)),
