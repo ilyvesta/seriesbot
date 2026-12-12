@@ -4065,6 +4065,8 @@ def digest_summary(records: list, latest_season: int, prev_max_ep: int | None) -
 async def build_digest_entry(ctx, sid: str, show_doc: dict | None, since: float, until: float) -> dict | None:
     cat = ctx.series_catalog
     recs = await cat.digest_window_files(sid, since, until)
+    from series_catalog import VIDEO_EXTS
+    recs=[r for r in recs if (r.ext or "").casefold() in VIDEO_EXTS]
     if not recs:
         return None
     latest = await cat.latest_season(sid)
@@ -4298,8 +4300,9 @@ async def _digest_send(ctx, client, draft: dict) -> tuple[bool, str]:
                         "since": draft["since"], "until": draft["until"], "sids": order, "sent_at": time.time()}
     except Exception as e:
         return False, f"Telegram refused it: {str(e)[:160]}"
-    await ctx.set_setting("series_digest_post", new_post)
-    await ctx.set_setting("series_digest_last_cutoff", draft["until"])
+    # Persist receipt and cutoff together, including across the external publisher.
+    await ctx.store.db.settings.update_one({"_id":"main"},{"$set":{"series_digest_post":new_post,"series_digest_last_cutoff":draft["until"]}},upsert=True)
+    ctx._settings=None
     return True, f"{len(order)} show{'s' if len(order) != 1 else ''}"
 
 
