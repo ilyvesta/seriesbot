@@ -1,0 +1,38 @@
+name: SeriesBot v18 release preflight
+on:
+  push:
+    branches: [v18]
+    paths: ['.github/workflows/digest-release-preflight.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q . && python -m unittest discover -v -p 'test_*.py'
+  activation-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Verify persisted cache and deployment configuration without sends
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+          SERIES_DIGEST_BOT_TOKEN: ${{ secrets.SERIES_DIGEST_BOT_TOKEN }}
+          SCHEDULE_ENABLED: ${{ vars.VESTA_SERIES_SCHEDULE_ENABLED }}
+          FALLBACK_ENABLED: ${{ vars.VESTA_SERIES_DIGEST_FALLBACK_ENABLED }}
+        run: python tools/digest_release_preflight.py
