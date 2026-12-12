@@ -96,3 +96,22 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(data["shows"]),1)
         self.assertEqual(len(data["shows"][0]["episodes"]),5)
         self.assertEqual(data["shows"][0]["trending"],{"day":1,"week":1})
+
+    async def test_digest_state_uses_one_physical_database(self):
+        from multidb import FederatedDB
+        from digest_v18 import collection
+        primary={"series_digest_control":object()}
+        secondary={"series_digest_control":object()}
+        db=FederatedDB(primary,secondary)
+        ctx=N(store=N(db=db))
+        self.assertIs(collection(ctx),secondary["series_digest_control"])
+        db.active="secondary"
+        self.assertIs(collection(ctx),secondary["series_digest_control"])
+
+    async def test_relevance_preserves_scripted_and_animation(self):
+        from release_schedule import relevant
+        self.assertFalse(relevant({"genre_ids":[10767]}))
+        self.assertFalse(relevant({"genres":[{"id":10766}]}))
+        self.assertTrue(relevant({"genre_ids":[16,18]}))
+        self.assertTrue(relevant({"genre_ids":[18,10766]}))
+        self.assertTrue(relevant({"genre_ids":[]}))
