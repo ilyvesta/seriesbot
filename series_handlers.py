@@ -3709,18 +3709,18 @@ async def autoruns_report(ctx, client, apply=False, max_runs=60):
     return "\n".join(lines)[:3900]
 
 
-# ------------------------------------------------------------------ daily series digest (10:10 AM Africa/Lagos)
+# ------------------------------------------------------------------ daily series digest (1 PM Africa/Lagos)
 from datetime import date as _date, datetime as _datetime, timedelta as _timedelta, timezone as _timezone
 
 _SERIES_LAGOS = _timezone(_timedelta(hours=1))
 _TRAILING_SHOW_YEAR_RE = re.compile(r"(?:\(\s*((?:19|20)\d{2})\s*\)|(?:^|\s)((?:19|20)\d{2}))\s*$")
 
 
-def series_lagos_cutoff_ts(d: _date, hour: int = 10, minute: int = 10) -> float:
+def series_lagos_cutoff_ts(d: _date, hour: int = 13, minute: int = 0) -> float:
     return _datetime(d.year, d.month, d.day, hour, minute, 0, tzinfo=_SERIES_LAGOS).timestamp()
 
 
-def series_latest_due_cutoff(now: _datetime | None = None, hour: int = 10, minute: int = 10) -> float:
+def series_latest_due_cutoff(now: _datetime | None = None, hour: int = 13, minute: int = 0) -> float:
     cur = now or _datetime.now(_SERIES_LAGOS)
     local = cur.astimezone(_SERIES_LAGOS) if cur.tzinfo else cur.replace(tzinfo=_SERIES_LAGOS)
     today_cut = _datetime(local.year, local.month, local.day, hour, minute, 0, tzinfo=_SERIES_LAGOS)
@@ -3978,83 +3978,12 @@ def format_series_digest_messages(entries: list[dict], bot_username: str, day_la
 
 
 async def maybe_send_series_digest(ctx, client, now: _datetime | None = None, force: bool = False) -> dict:
-    if getattr(ctx, "series_catalog", None) is None:
-        return {"published": 0, "reason": "no_catalog"}
-    s = await ctx.settings()
-    if not force and not s.get("series_digest_auto"):
-        return {"published": 0, "reason": "manual_mode"}            # digests are approved and sent from the control panel
-    if not s.get("series_digest_enabled") or not s.get("series_digest_channel"):
-        return {"published": 0, "reason": "disabled_or_unconfigured"}
-    cur_now = now or _datetime.now(_SERIES_LAGOS)
-    due_cutoff = series_latest_due_cutoff(cur_now, 10, 10)
-    last_cutoff = s.get("series_digest_last_cutoff")
-    if last_cutoff is None:
-        if not force:
-            await ctx.set_setting("series_digest_last_cutoff", due_cutoff)
-            return {"published": 0, "reason": "initialized"}
-        last_cutoff = 0.0
-    if not force and due_cutoff <= float(last_cutoff):
-        return {"published": 0, "reason": "not_due"}
-
-    by_sid, shows_map = await ctx.series_catalog.series_digest_candidates(float(last_cutoff), due_cutoff)
-    if not by_sid:
-        await ctx.set_setting("series_digest_last_cutoff", due_cutoff)
-        return {"published": 0, "reason": "no_candidates"}
-
-    manual_list = get_digest_shows(s)
-    eligible_manual_sids: set[str] = set()
-    eligible_preadd_keys: set[str] = set()
-    for entry in manual_list:
-        added_at = float(entry.get("added_at") or 0)
-        if added_at <= due_cutoff:
-            eligible_manual_sids.add(entry["sid"])
-            resolved = await ctx.series_catalog.resolve_alias(entry["sid"])
-            eligible_manual_sids.add(resolved)
-            if entry.get("preadd") and entry.get("year") is None:
-                k = core_key(normalize(entry["title"]))
-                if k:
-                    eligible_preadd_keys.add(k)
-
-    entries: list[dict] = []
-    for sid, recs in by_sid.items():
-        show_doc = shows_map.get(sid) or {}
-        title = str(show_doc.get("title") or (recs[0].show if recs else sid))
-        year = show_doc.get("year") if "year" in show_doc else (recs[0].year if recs else None)
-        eff_year = _parsed_show_year(title, year)
-        title_key = core_key(normalize(title))
-        is_manual = (sid in eligible_manual_sids) or (title_key in eligible_preadd_keys)
-        is_auto_2026 = eff_year is not None and eff_year >= 2026
-        if not (is_manual or is_auto_2026):
-            continue
-        newest_ts = max(ctx.series_catalog.indexed_at_sec(r.indexed_at) for r in recs)
-        entries.append({
-            "sid": sid,
-            "title": title,
-            "year": year,
-            "summary": summarize_show_updates(recs),
-            "newest_ts": newest_ts,
-            "manual": is_manual,
-            "auto_2026": is_auto_2026,
-        })
-
-    if not entries:
-        await ctx.set_setting("series_digest_last_cutoff", due_cutoff)
-        return {"published": 0, "reason": "none_eligible"}
-
-    entries.sort(key=lambda x: (-float(x["newest_ts"]), str(x["title"]).lower(), str(x["sid"])))
-    bot_user = getattr(ctx, "bot_username", "") or (getattr(getattr(client, "me", None), "username", None) or "")
-    day_label = _datetime.fromtimestamp(due_cutoff, tz=_SERIES_LAGOS).strftime("%Y-%m-%d")
-    messages = format_series_digest_messages(entries, bot_user, day_label)
-    ch = s["series_digest_channel"]
-    for text in messages:
-        while True:
-            try:
-                await client.send_message(ch, text, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
-                break
-            except FloodWait as e:
-                await asyncio.sleep(e.value + 1)
-    await ctx.set_setting("series_digest_last_cutoff", due_cutoff)
-    return {"published": len(entries), "reason": "sent", "cutoff": due_cutoff}
+    """Compatibility entry point: the v18 deadline owns automatic publishing."""
+    from digest_v18 import deadline_tick
+    if force:
+        return {"published":0,"reason":"use_digest_preview"}
+    await deadline_tick(ctx,client,now)
+    return {"reason":"deadline_checked"}
 
 
 # ------------------------------------------------------------------ digest control panel (manual, with preview)
@@ -4159,12 +4088,13 @@ async def _digest_eligible(ctx, s: dict, pool: dict, shows_map: dict) -> set[str
             k = core_key(normalize(entry["title"]))
             if k:
                 preadd_keys.add(k)
+    from digest_v18 import popularity_map
+    scheduled = await popularity_map(ctx)
     out: set[str] = set()
     for sid in pool:
         doc = shows_map.get(sid) or {}
         title = str(doc.get("title") or sid)
-        eff = _parsed_show_year(title, doc.get("year"))
-        if sid in manual_sids or core_key(normalize(title)) in preadd_keys or (eff is not None and eff >= 2026):
+        if sid in manual_sids or core_key(normalize(title)) in preadd_keys or sid in scheduled:
             out.add(sid)
     return out
 
@@ -4173,7 +4103,12 @@ async def build_digest_draft(ctx, since: float, until: float, mode: str = "new",
     cat = ctx.series_catalog
     s = await ctx.settings()
     cap = digest_cap(s)
+    from digest_v18 import popularity_map, saved_selection
+    from release_schedule import rank_sids
     base = [str(x) for x in (base_sids or [])]
+    included,excluded=await saved_selection(ctx,since) if mode=="new" else ([],[])
+    base=list(dict.fromkeys(base+included))
+    scores=await popularity_map(ctx)
     pool = await cat.digest_pool(since, until)
     ids = sorted(set(pool) | set(base))
     shows_map: dict[str, dict] = {}
@@ -4185,12 +4120,13 @@ async def build_digest_draft(ctx, since: float, until: float, mode: str = "new",
     for sid in sorted(eligible | set(base), key=lambda x: -pool.get(x, {}).get("newest", 0)):
         e = await build_digest_entry(ctx, sid, shows_map.get(sid), since, until)
         if e:
+            e["popularity"]=scores.get(sid,0)
             entries[sid] = e
-    newest_first = sorted(entries, key=lambda x: (-float(entries[x]["newest_ts"]), str(entries[x]["title"]).lower(), x))
-    if mode == "edit":
-        order = [x for x in newest_first if x not in base] + [x for x in base if x in entries]
-    else:
-        order = newest_first
+    ranked = rank_sids(entries,entries)
+    allowed=[x for x in ranked if x not in excluded]
+    pinned=[x for x in allowed if x in included]
+    order=rank_sids(entries,(pinned+[x for x in allowed if x not in pinned])[:cap])
+    dropped=[x for x in ranked if x not in order]
     others = []
     for sid, info in sorted(pool.items(), key=lambda kv: -kv[1]["newest"]):
         if sid in entries or sid in eligible:
@@ -4200,7 +4136,7 @@ async def build_digest_draft(ctx, since: float, until: float, mode: str = "new",
         if len(others) >= 300:
             break
     return {"mode": mode, "since": float(since), "until": float(until), "cap": cap, "order": order[:cap],
-            "dropped": order[cap:], "entries": entries, "others": others, "sel": 0, "shows_map": {k: {"title": v.get("title"), "year": v.get("year")} for k, v in shows_map.items() if k in {o["sid"] for o in others}}}
+            "dropped": dropped, "entries": entries, "others": others, "sel": 0, "manual_included":included, "manual_excluded":excluded, "shows_map": {k: {"title": v.get("title"), "year": v.get("year")} for k, v in shows_map.items() if k in {o["sid"] for o in others}}}
 
 
 def format_digest_post(entries: list[dict], bot_username: str, footer: str, group_link: str = "") -> str:
@@ -4245,6 +4181,7 @@ def digest_preview_screen(draft: dict, s: dict) -> tuple[str, list]:
     lines = [f"<b>{'✏️ Edit posted digest' if edit else '📝 Digest preview'}</b> · {len(order)}/{draft['cap']} shows", ""]
     window = f"Window: {_lagos_str(draft['since'])} → now ({_lagos_str(draft['until'])} Lagos)"
     lines.append(window)
+    lines.append("Popularity-ranked · auto-publish at 1 PM Lagos if not already sent.")
     if edit:
         lines.append("New shows are marked 🆕. Updating the post moves the cutoff to now: anything indexed after it goes in the next digest.")
     lines.append("")
@@ -4271,7 +4208,7 @@ def digest_preview_screen(draft: dict, s: dict) -> tuple[str, list]:
     for i in range(0, len(nums), 5):
         rows.append(nums[i:i + 5])
     if order:
-        rows.append([Btn("⏫ Top", "sdg:top"), Btn("🔼 Up", "sdg:up"), Btn("🔽 Down", "sdg:down"), Btn("❌ Drop", "sdg:drop")])
+        rows.append([Btn("❌ Drop", "sdg:drop")])
     bench_n = len(draft.get("dropped") or ()) + len(draft.get("others") or ())
     rows.append([Btn(f"➕ Add / swap in ({bench_n})", "sdg:bench:0"), Btn("♻️ Refresh", "sdg:refresh")])
     rows.append([Btn("✅ Update the post" if edit else "✅ Send to channel", "sdg:send")])
@@ -4316,7 +4253,14 @@ async def _digest_bot_username(ctx, client) -> str:
     return getattr(ctx, "bot_username", "") or (getattr(getattr(client, "me", None), "username", None) or "")
 
 
-async def digest_publish(ctx, client, draft: dict) -> tuple[bool, str]:
+async def digest_publish(ctx, client, draft: dict, now=None) -> tuple[bool, str]:
+    from digest_v18 import publish
+    from release_schedule import rank_sids
+    draft=dict(draft,order=rank_sids(draft["entries"],draft["order"]))
+    return await publish(ctx,client,draft,_digest_send,now)
+
+
+async def _digest_send(ctx, client, draft: dict) -> tuple[bool, str]:
     """Send (new digest) or update (edit of the last post). The cutoff moves to the draft's `until` either way, so
     anything indexed after it belongs to the NEXT digest."""
     s = await ctx.settings()
@@ -4477,14 +4421,14 @@ async def digest_panel_cb(ctx, client, cb, show, parts: list[str]) -> None:
         i = d.get("sel", 0)
         if not order or i >= len(order):
             await cb.answer(); return
-        if act == "top" and i > 0:
-            order.insert(0, order.pop(i)); d["sel"] = 0
-        elif act == "up" and i > 0:
-            order[i - 1], order[i] = order[i], order[i - 1]; d["sel"] = i - 1
-        elif act == "down" and i < len(order) - 1:
-            order[i + 1], order[i] = order[i], order[i + 1]; d["sel"] = i + 1
-        elif act == "drop":
-            d.setdefault("dropped", []).insert(0, order.pop(i)); d["sel"] = max(0, min(i, len(order) - 1))
+        if act != "drop":
+            await cb.answer("Digest order follows TMDB popularity."); return
+        sid=order.pop(i)
+        d.setdefault("dropped", []).insert(0,sid); d["sel"]=max(0,min(i,len(order)-1))
+        d["manual_included"]=[x for x in d.get("manual_included",[]) if x!=sid]
+        d["manual_excluded"]=list(dict.fromkeys(d.get("manual_excluded",[])+[sid]))
+        from digest_v18 import remember_selection
+        await remember_selection(ctx,d)
         await render_preview(); return
     if act == "bench":
         page = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
@@ -4500,15 +4444,26 @@ async def digest_panel_cb(ctx, client, cb, show, parts: list[str]) -> None:
             e = await build_digest_entry(ctx, sid, meta, d["since"], d["until"])
             if e is None:
                 await cb.answer("That show only has older-season back-fill in this window, so it has no newest episode to list.", show_alert=True); return
+            from digest_v18 import popularity_map
+            e["popularity"]=(await popularity_map(ctx)).get(sid,0)
             d["entries"][sid] = e
         if sid in d.get("dropped", []):
             d["dropped"].remove(sid)
         d["others"] = [o for o in d.get("others", []) if o["sid"] != sid]
         if len(order) >= d["cap"] and order:
             i = min(d.get("sel", 0), len(order) - 1)
-            d.setdefault("dropped", []).insert(0, order[i]); order[i] = sid; d["sel"] = i
+            removed=order[i]
+            d.setdefault("dropped", []).insert(0, removed); order[i] = sid
+            d["manual_excluded"]=list(dict.fromkeys(d.get("manual_excluded",[])+[removed]))
+            d["manual_included"]=[x for x in d.get("manual_included",[]) if x!=removed]
         else:
-            order.insert(0, sid); d["sel"] = 0
+            order.insert(0, sid)
+        d["manual_included"]=list(dict.fromkeys(d.get("manual_included",[])+[sid]))
+        d["manual_excluded"]=[x for x in d.get("manual_excluded",[]) if x!=sid]
+        from release_schedule import rank_sids
+        from digest_v18 import remember_selection
+        d["order"]=rank_sids(d["entries"],order);d["sel"]=d["order"].index(sid)
+        await remember_selection(ctx,d)
         await render_preview("Added."); return
     if act == "send":
         ok, info = await digest_publish(ctx, client, d)
@@ -4558,6 +4513,10 @@ async def series_digest_cb(ctx, client, cb, show, arg: str) -> None:
     uid = cb.from_user.id
     parts = arg.split(":")
     act = parts[0]
+    if act in ("deadline","schedule","missing","upcoming","calendar"):
+        from digest_v18 import control_action
+        await control_action(ctx,client,cb,show,act)
+        return
     if act in _DIGEST_ACTS:
         await digest_panel_cb(ctx, client, cb, show, parts)
         return
