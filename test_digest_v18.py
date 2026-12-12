@@ -115,3 +115,55 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(relevant({"genre_ids":[16,18]}))
         self.assertTrue(relevant({"genre_ids":[18,10766]}))
         self.assertTrue(relevant({"genre_ids":[]}))
+
+    async def test_local_and_external_claims_compete_on_same_collection(self):
+        import asyncio
+        ctx,col=self.context()
+        external,_=self.context(col=col)
+        started=asyncio.Event();finish=asyncio.Event()
+        async def sender(*args):
+            started.set()
+            await finish.wait()
+            return True,"ok"
+        send=AsyncMock(side_effect=sender)
+        draft={"mode":"new","since":1,"until":2,"order":["a"]}
+        first=asyncio.create_task(publish(ctx,None,draft,send,now(13)))
+        await started.wait()
+        try:
+            self.assertFalse((await publish(external,None,draft,send,now(13)))[0])
+        finally:
+            finish.set()
+        self.assertTrue((await first)[0])
+        send.assert_awaited_once()
+
+    async def test_exception_after_claim_cannot_retry(self):
+        ctx,col=self.context()
+        send=AsyncMock(side_effect=RuntimeError("uncertain"))
+        draft={"mode":"new","since":1,"until":2,"order":["a"]}
+        self.assertFalse((await publish(ctx,None,draft,send,now(13)))[0])
+        self.assertEqual(col.docs["publish:2026-12-12"]["status"],"review")
+        self.assertFalse((await publish(ctx,None,draft,send,now(14)))[0])
+        send.assert_awaited_once()
+
+    async def test_external_token_must_match_deployed_bot(self):
+        from tools.v18_digest_fallback import TelegramAPI
+        client=TelegramAPI(None,"test-only")
+        client.request=AsyncMock(return_value={"id":12,"is_bot":True,"username":"ExampleBot"})
+        with self.assertRaises(RuntimeError):
+            await client.verify({"bot_id":13})
+        self.assertIsNone(client.me)
+        await client.verify({"bot_id":12})
+        self.assertEqual(client.me.username,"ExampleBot")
+        client.request.assert_awaited_with("getMe",{})
+
+    async def test_external_sender_uses_confirmed_receipt_and_no_retry(self):
+        from tools.v18_digest_fallback import TelegramAPI
+        client=TelegramAPI(None,"test-only")
+        client.request=AsyncMock(return_value={"message_id":23})
+        msg=await client.send_message(-100,"<b>Example</b>")
+        self.assertEqual(msg.id,23)
+        client.request.assert_awaited_once_with("sendMessage",{"chat_id":-100,"text":"<b>Example</b>","parse_mode":"HTML","link_preview_options":{"is_disabled":True}})
+        client.request=AsyncMock(side_effect=RuntimeError("uncertain"))
+        with self.assertRaises(RuntimeError):
+            await client.send_message(-100,"Example")
+        client.request.assert_awaited_once()
