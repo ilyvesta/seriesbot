@@ -64,6 +64,21 @@ async def main(apply=False):
             actual=await col.find_one({"_id":"schedule"})
             if not actual or actual["data"]!=data:raise RuntimeError("Schedule cache readback mismatch")
             summary["cache_written"]=True
+        # Exercise the deployed draft builder with the freshly reconciled cache.
+        # No Telegram or database writes from the preview.
+        from unittest.mock import patch,AsyncMock
+        from series_handlers import build_digest_draft,format_digest_post,digest_footer,digest_group_link
+        async def get_settings():return settings
+        ctx.settings=get_settings
+        ctx.store.settings=get_settings
+        until=local_now().timestamp()
+        since=float(settings.get("series_digest_last_cutoff") or until-86400)
+        if since<until:
+            with patch("digest_v18.snapshot",AsyncMock(return_value=data)):
+                draft=await build_digest_draft(ctx,since,until)
+            entries=[draft["entries"][sid] for sid in draft["order"]]
+            assert all(float(entries[i].get("popularity",0))>=float(entries[i+1].get("popularity",0)) for i in range(len(entries)-1))
+            summary["preview"]={"selected":len(entries),"scored":sum(bool(x.get("popularity")) for x in entries),"message_chars":len(format_digest_post(entries,"",digest_footer(settings),digest_group_link(settings))) if entries else 0}
         out=Path("schedule-preview");out.mkdir(exist_ok=True)
         (out/"summary.json").write_text(json.dumps(summary,indent=2,ensure_ascii=False))
         (out/"schedule.json").write_text(json.dumps(data,ensure_ascii=False,separators=(",",":")))
