@@ -8,7 +8,7 @@ import asyncio
 import html
 import logging
 import time
-from datetime import timedelta
+from datetime import datetime, timezone
 from pymongo.errors import DuplicateKeyError
 from release_schedule import local_now,due_cutoff,fetch_schedule,catalogue_status,rank_sids
 
@@ -71,7 +71,7 @@ async def publish(ctx,client,draft,send,now=None):
                 return False,"The post changed. Refresh the preview."
             return await send(ctx,client,draft)
         if not draft.get("order"):return False,"Nothing selected."
-        if post.get("sent_at") and local_now(__import__("datetime").datetime.fromtimestamp(post["sent_at"],__import__("datetime").timezone.utc)).date().isoformat()==day:
+        if post.get("sent_at") and local_now(datetime.fromtimestamp(post["sent_at"],timezone.utc)).date().isoformat()==day:
             return False,"Today's digest is already posted. Use Edit last post."
         last=s.get("series_digest_last_cutoff")
         if last is not None and float(last)!=float(draft["since"]):return False,"The digest window changed. Refresh the preview."
@@ -92,7 +92,7 @@ async def deadline_tick(ctx,client,now=None):
     day=now.date().isoformat();col=collection(ctx)
     if await col.find_one({"_id":"publish:"+day}):return
     post=s.get("series_digest_post") or {}
-    if post.get("sent_at") and local_now(__import__("datetime").datetime.fromtimestamp(post["sent_at"],__import__("datetime").timezone.utc)).date()==now.date():return
+    if post.get("sent_at") and local_now(datetime.fromtimestamp(post["sent_at"],timezone.utc)).date()==now.date():return
     last=s.get("series_digest_last_cutoff")
     since=float(last) if last is not None else cutoff-86400
     if since>=cutoff:return
@@ -132,21 +132,57 @@ async def briefing(ctx,client,data,now=None):
     await notify_admins(ctx,client,"\n".join(lines)[:3800])
     await col.update_one({"_id":key},{"$set":{"status":"attempted"}})
 
-async def run(ctx,client):
-    """Independent of search, indexing and counter flush. Refresh on bounded intervals."""
-    next_refresh=0;next_check=0
+async def control_action(ctx,client,cb,show,act):
+    from ui import Btn,series_digest_settings_screen
+    if not ctx.is_admin(cb.from_user.id):
+        await cb.answer("Admins only.",show_alert=True);return
+    if act in ("deadline","schedule"):
+        key="series_digest_deadline" if act=="deadline" else "series_schedule_enabled"
+        s=await ctx.settings()
+        await ctx.set_setting(key,not s.get(key,True))
+        t,r=series_digest_settings_screen(await ctx.settings())
+        await show(t,r);await cb.answer("Updated.");return
+    data=await snapshot(ctx)
+    rows=[[Btn("Back to Digest","sdg:menu")]]
+    if not data:
+        await show("<b>Release schedule unavailable</b>\nConfigure TMDB_READ_TOKEN and allow the first background refresh. No missing releases are inferred from stale data.",rows)
+        await cb.answer();return
+    await cb.answer("Checking indexed episodes…")
+    items=await catalogue_status(ctx,data)
+    groups={"missing":{"missing","awaiting","identity_review"},"upcoming":{"upcoming","expected_today"},"calendar":{"upcoming","expected_today","missing","awaiting","available","identity_review"}}
+    items=[x for x in items if x["status"] in groups[act]]
+    if act=="calendar":items.sort(key=lambda r:(r["air_date"],-r["popularity"],r["season"],r["episode"]))
+    merged={}
+    for r in items:
+        key=(r["tmdb"],r["title"],r["season"],r["air_date"],r["status"])
+        merged.setdefault(key,[]).append(r["episode"])
+    lines=[f"<b>{ {'missing':'Missing / awaiting releases','upcoming':'Expected and upcoming','calendar':'Release calendar'}[act] }</b>",f"{len(items)} episodes · {len(merged)} release groups","TMDB dates; availability requires verified identity and video."]
+    for (_,title,sn,day,status),eps in list(merged.items())[:30]:
+        from episode_queries import compact
+        lines.append(f"{html.escape(title[:90])} · S{sn:02d} {html.escape(compact(eps)[:100])} · {day} · {status.replace('_',' ')}")
+    if len(merged)>30:lines.append(f"… {len(merged)-30} further groups")
+    while len("\n".join(lines))>3800:lines.pop(-2)
+    await show("\n".join(lines),rows)
+
+async def schedule_loop(ctx,client):
+    """Provider refresh cannot delay the 1 PM publishing loop."""
     while not getattr(ctx,"shutting_down",False):
         await asyncio.sleep(30)
         if not getattr(ctx,"ready",False):continue
         try:
             s=await ctx.settings()
-            if s.get("series_schedule_enabled",True) and time.monotonic()>=next_refresh:
-                next_refresh=time.monotonic()+900
-                try:
-                    data=await refresh(ctx)
-                    await briefing(ctx,client,data)
-                except Exception:log.warning("Release schedule refresh/briefing unavailable",exc_info=True)
-            if time.monotonic()>=next_check:
-                next_check=time.monotonic()+60
-                await deadline_tick(ctx,client)
+            if s.get("series_schedule_enabled",True):
+                data=await refresh(ctx)
+                await briefing(ctx,client,data)
+        except Exception:log.warning("Release schedule refresh/briefing unavailable",exc_info=True)
+        await asyncio.sleep(870)
+
+async def deadline_loop(ctx,client):
+    while not getattr(ctx,"shutting_down",False):
+        await asyncio.sleep(30)
+        if not getattr(ctx,"ready",False):continue
+        try:await deadline_tick(ctx,client)
         except Exception:log.exception("Digest control tick failed")
+
+async def run(ctx,client):
+    await asyncio.gather(schedule_loop(ctx,client),deadline_loop(ctx,client))
