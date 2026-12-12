@@ -52,6 +52,24 @@ async def popularity_map(ctx):
             scores[sid]=by_id[b["tmdb"]]
     return scores
 
+async def scheduled_slots(ctx,scores,until):
+    """Exact dated episode slots for the current verified schedule identities."""
+    from series_metadata import registry
+    from release_schedule import date_value
+    data=await snapshot(ctx);seed=registry()
+    reverse={r["tmdb"]:sid for sid,r in seed.items() if sid in scores}
+    for sid,b in (data.get("bindings") or {}).items():
+        if sid in scores and b["tmdb"] not in reverse:reverse[b["tmdb"]]=sid
+    day=local_now(datetime.fromtimestamp(until,timezone.utc)).date()
+    out={}
+    for show in data.get("shows",[]):
+        sid=reverse.get(show["tmdb"])
+        if not sid:continue
+        for e in show.get("episodes",[]):
+            aired=date_value(e.get("air_date"))
+            if aired and aired<=day:out.setdefault(sid,set()).add((e["season"],e["episode"]))
+    return out
+
 async def remember_selection(ctx,draft):
     # Only explicit curation actions persist an override; opening a preview
     # alone does not freeze automatic discovery or the publication window.
