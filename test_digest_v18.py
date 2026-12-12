@@ -1,0 +1,98 @@
+import unittest
+from datetime import datetime,date
+from types import SimpleNamespace as N
+from unittest.mock import AsyncMock,patch
+from pymongo.errors import DuplicateKeyError
+from release_schedule import LAGOS,due_cutoff,schedule_status,extract_episodes,rank_sids,discover
+from digest_v18 import publish,deadline_tick,remember_selection,saved_selection
+
+def now(h,m=0,day=12):return datetime(2026,12,day,h,m,tzinfo=LAGOS)
+
+class MemoryCollection:
+    def __init__(self):self.docs={}
+    async def find_one(self,q):return self.docs.get(q["_id"])
+    async def insert_one(self,d):
+        if d["_id"] in self.docs:raise DuplicateKeyError("duplicate")
+        self.docs[d["_id"]]=dict(d)
+    async def update_one(self,q,u,upsert=False):
+        self.docs.setdefault(q["_id"],{"_id":q["_id"]}).update(u["$set"])
+
+class ScheduleTests(unittest.TestCase):
+    def test_deadline_and_grace(self):
+        self.assertIsNone(due_cutoff(now(12,59)))
+        self.assertEqual(due_cutoff(now(13)),now(13).timestamp())
+        self.assertEqual(due_cutoff(now(20)),now(13).timestamp())
+        self.assertEqual(schedule_status("2026-12-12",False,now(13)),"expected_today")
+        self.assertEqual(schedule_status("2026-12-11",False,now(13)),"awaiting")
+        self.assertEqual(schedule_status("2026-12-10",False,now(13)),"missing")
+        self.assertEqual(schedule_status("2026-12-10",True,now(13)),"available")
+        self.assertEqual(schedule_status("2026-12-13",False,now(13)),"upcoming")
+    def test_batch_weekly_and_daily_dates_not_inferred(self):
+        seasons=[{"episodes":[{"air_date":"2026-12-12","season_number":2,"episode_number":n} for n in range(1,9)]+[
+            {"air_date":"2026-12-13","season_number":2,"episode_number":9},
+            {"air_date":None,"season_number":2,"episode_number":10},
+            {"air_date":"2026-12-12","season_number":0,"episode_number":1}]}]
+        rows=extract_episodes(42,seasons,date(2026,12,12),date(2026,12,13))
+        self.assertEqual([r["episode"] for r in rows],list(range(1,10)))
+    def test_popularity_order(self):
+        entries={"a":{"title":"A","popularity":1},"b":{"title":"B","popularity":100},"c":{"title":"C","popularity":25},"d":{"title":"D"}}
+        self.assertEqual(rank_sids(entries,["a","d","b","c","b"]),["b","c","a","d"])
+
+class AsyncTests(unittest.IsolatedAsyncioTestCase):
+    def context(self,settings=None,col=None):
+        settings=settings or {"series_digest_enabled":True,"series_digest_channel":-100,"series_digest_last_cutoff":1}
+        col=col or MemoryCollection()
+        return N(store=N(db={"series_digest_control":col},settings=AsyncMock(return_value=settings)),settings=AsyncMock(return_value=settings)),col
+    async def test_duplicate_publication_restart_and_early_manual(self):
+        ctx,col=self.context(); send=AsyncMock(return_value=(True,"ok"))
+        draft={"mode":"new","since":1,"until":2,"order":["a"]}
+        self.assertTrue((await publish(ctx,None,draft,send,now(11)))[0])
+        restarted,_=self.context(col=col)
+        self.assertFalse((await publish(restarted,None,draft,send,now(13)))[0])
+        send.assert_awaited_once()
+        self.assertEqual(col.docs["publish:2026-12-12"]["status"],"sent")
+    async def test_uncertain_send_is_held(self):
+        ctx,col=self.context(); send=AsyncMock(return_value=(False,"unknown delivery"))
+        draft={"mode":"new","since":1,"until":2,"order":["a"]}
+        self.assertFalse((await publish(ctx,None,draft,send,now(13)))[0])
+        self.assertEqual(col.docs["publish:2026-12-12"]["status"],"review")
+        self.assertFalse((await publish(ctx,None,draft,send,now(14)))[0])
+        send.assert_awaited_once()
+    async def test_stale_preview_not_published(self):
+        ctx,col=self.context(); send=AsyncMock(return_value=(True,"ok"))
+        self.assertFalse((await publish(ctx,None,{"mode":"new","since":0,"until":2,"order":["a"]},send,now(13)))[0])
+        send.assert_not_awaited()
+    async def test_deadline_revalidates_and_ranks_manual_overrides(self):
+        ctx,col=self.context()
+        col.docs["draft"]={"_id":"draft","since":1.0,"day":"2026-12-12","included":["a"],"excluded":["b"]}
+        draft={"mode":"new","since":1,"until":now(13).timestamp(),"cap":2,"entries":{
+            "a":{"title":"A","popularity":1},"b":{"title":"B","popularity":100},"c":{"title":"C","popularity":25}},"order":["b","c"]}
+        with patch("series_handlers.build_digest_draft",AsyncMock(return_value=draft)) as build,patch("series_handlers.digest_publish",AsyncMock(return_value=(True,"ok"))) as send:
+            await deadline_tick(ctx,None,now(12,59));build.assert_not_awaited()
+            await deadline_tick(ctx,None,now(13))
+            self.assertEqual(send.await_args.args[2]["order"],["c","a"])
+            self.assertEqual(build.await_args.args[2],now(13).timestamp())
+    async def test_older_or_unverified_production_not_assumed(self):
+        from release_schedule import catalogue_status
+        from datetime import timedelta
+        d=(now(13).date()-timedelta(days=3)).isoformat()
+        data={"shows":[{"tmdb":99,"title":"Unmapped","popularity":10,"episodes":[{"tmdb":99,"season":1,"episode":1,"air_date":d}]}]}
+        ctx=N(series_catalog=N(get_show=AsyncMock(),show_files=AsyncMock()))
+        with patch("series_metadata.registry",return_value={}):
+            rows=await catalogue_status(ctx,data,now(13))
+        self.assertEqual(rows[0]["status"],"identity_review")
+        ctx.series_catalog.show_files.assert_not_awaited()
+    async def test_discovery_provider_batches(self):
+        class API:
+            calls=0
+            async def get(self,path,params=None):
+                self.calls+=1
+                if path.startswith("trending/"):return {"results":[{"id":42}]}
+                if path=="discover/tv":return {"results":[{"id":42,"popularity":12}],"total_pages":1}
+                if path=="tv/42":return {"id":42,"name":"Example","popularity":12,"last_episode_to_air":{"season_number":2},"next_episode_to_air":{"season_number":2}}
+                if path=="tv/42/season/2":return {"episodes":[{"air_date":"2026-12-12","season_number":2,"episode_number":n} for n in range(1,6)]}
+                raise AssertionError(path)
+        data=await discover(API(),now(13))
+        self.assertEqual(len(data["shows"]),1)
+        self.assertEqual(len(data["shows"][0]["episodes"]),5)
+        self.assertEqual(data["shows"][0]["trending"],{"day":1,"week":1})
