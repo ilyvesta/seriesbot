@@ -4062,16 +4062,35 @@ def digest_summary(records: list, latest_season: int, prev_max_ep: int | None) -
     return bounded_summary(bits) if bits else None
 
 
-async def build_digest_entry(ctx, sid: str, show_doc: dict | None, since: float, until: float) -> dict | None:
+async def scheduled_digest_summary(cat,sid,recs,slots,since):
+    """Only scheduled slots that become available for the first time.
+    A missing earlier episode remains newsworthy even if a later one exists.
+    """
+    from series_catalog import VIDEO_EXTS,unsupported_file
+    found={(r.season,int(e)) for r in recs if r.kind=="episode" and not r.special for e in r.episodes} & slots
+    before={"$or":[{"indexed_at":{"$gt":1e12,"$lte":int(float(since)*1_000_000_000)}},
+                   {"indexed_at":{"$lte":float(since)}},{"indexed_at":None}]}
+    for season in sorted({s for s,e in found}):
+        nums=[e for s,e in found if s==season]
+        async for d in cat.files.find({"sid":sid,"season":season,"episodes":{"$in":nums},"kind":"episode","special":{"$ne":True},**before},
+                                       {"episodes":1,"name":1,"ext":1}):
+            if str(d.get("ext") or "").casefold() not in VIDEO_EXTS or unsupported_file(d.get("name"),d.get("ext")):continue
+            found.difference_update((season,int(e)) for e in d.get("episodes",[]))
+    from episode_queries import bounded_summary
+    return bounded_summary([f"S{s:02d}: {_format_ep_ranges([e for season,e in found if season==s])}" for s in sorted({s for s,e in found})]) if found else None
+
+
+async def build_digest_entry(ctx, sid: str, show_doc: dict | None, since: float, until: float, slots=None, allow_legacy=True) -> dict | None:
     cat = ctx.series_catalog
     recs = await cat.digest_window_files(sid, since, until)
     from series_catalog import VIDEO_EXTS
     recs=[r for r in recs if (r.ext or "").casefold() in VIDEO_EXTS]
     if not recs:
         return None
-    latest = await cat.latest_season(sid)
-    latest = int(latest or 0)
-    summary = digest_summary(recs, latest, await cat.max_episode_before(sid, latest, since))
+    summary=await scheduled_digest_summary(cat,sid,recs,slots,since) if slots else None
+    if not summary and allow_legacy:
+        latest = int(await cat.latest_season(sid) or 0)
+        summary = digest_summary(recs, latest, await cat.max_episode_before(sid, latest, since))
     if not summary:
         return None
     show_doc = show_doc or {}
@@ -4081,7 +4100,7 @@ async def build_digest_entry(ctx, sid: str, show_doc: dict | None, since: float,
             "newest_ts": max(cat.indexed_at_sec(r.indexed_at) for r in recs)}
 
 
-async def _digest_eligible(ctx, s: dict, pool: dict, shows_map: dict) -> set[str]:
+async def _digest_eligible(ctx, s: dict, pool: dict, shows_map: dict, scheduled=None) -> set[str]:
     manual_sids: set[str] = set(); preadd_keys: set[str] = set()
     for entry in get_digest_shows(s):
         manual_sids.add(entry["sid"])
@@ -4090,8 +4109,9 @@ async def _digest_eligible(ctx, s: dict, pool: dict, shows_map: dict) -> set[str
             k = core_key(normalize(entry["title"]))
             if k:
                 preadd_keys.add(k)
-    from digest_v18 import popularity_map
-    scheduled = await popularity_map(ctx)
+    if scheduled is None:
+        from digest_v18 import popularity_map
+        scheduled = await popularity_map(ctx)
     out: set[str] = set()
     for sid in pool:
         doc = shows_map.get(sid) or {}
@@ -4105,7 +4125,7 @@ async def build_digest_draft(ctx, since: float, until: float, mode: str = "new",
     cat = ctx.series_catalog
     s = await ctx.settings()
     cap = digest_cap(s)
-    from digest_v18 import popularity_map, saved_selection
+    from digest_v18 import popularity_map, saved_selection, scheduled_slots
     from release_schedule import rank_sids
     base = [str(x) for x in (base_sids or [])]
     included,excluded=await saved_selection(ctx,since) if mode=="new" else ([],[])
@@ -4117,10 +4137,12 @@ async def build_digest_draft(ctx, since: float, until: float, mode: str = "new",
     for i in range(0, len(ids), 500):
         async for d in cat.shows.find({"_id": {"$in": ids[i:i + 500]}}, {"title": 1, "year": 1, "key": 1}):
             shows_map[str(d["_id"])] = d
-    eligible = await _digest_eligible(ctx, s, pool, shows_map)
+    slots=await scheduled_slots(ctx,scores,until)
+    manual=await _digest_eligible(ctx,s,pool,shows_map,scheduled={})
+    eligible=manual | (set(pool) & set(slots))
     entries: dict[str, dict] = {}
     for sid in sorted(eligible | set(base), key=lambda x: -pool.get(x, {}).get("newest", 0)):
-        e = await build_digest_entry(ctx, sid, shows_map.get(sid), since, until)
+        e = await build_digest_entry(ctx, sid, shows_map.get(sid), since, until,slots.get(sid),allow_legacy=sid in manual or sid in base)
         if e:
             e["popularity"]=scores.get(sid,0)
             entries[sid] = e
