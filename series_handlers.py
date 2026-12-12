@@ -967,12 +967,28 @@ async def deliver_file(ctx, client, chat_id: int, f, quiet=False):
     sent=None
     for attempt in (1,2):
         try:
-            sent=await client.copy_message(chat_id=chat_id,from_chat_id=f.channel,message_id=f.message_id,
-                caption=caption,parse_mode=ParseMode.HTML,protect_content=bool(settings.get("protect",False)),
-                reply_markup=kb([
-                    [Btn("Report a problem",f"ss:report:{f.uid}")],
-                    [Btn("Media Information",f"ss:mediainfo:{f.uid}")],
-                ]))
+            # Keep the original copy behaviour. Capture a reusable ID from a
+            # verified source before copying, without deleting any catalogue record.
+            source=await client.get_messages(f.channel,f.message_id)
+            from media_reference import remember
+            rows=kb([
+                [Btn("Report a problem",f"ss:report:{f.uid}")],
+                [Btn("Media Information",f"ss:mediainfo:{f.uid}")],
+            ])
+            media=getattr(source,"document",None) or getattr(source,"video",None) or getattr(source,"audio",None)
+            if not source or getattr(source,"empty",False) or not media:
+                if not getattr(f,"tg_file_id",None):
+                    if not quiet:await client.send_message(chat_id,"This file is currently unavailable from its storage channel. Its record has been retained for recovery.")
+                    return False
+                sent=await client.send_cached_media(chat_id,f.tg_file_id,caption=caption,parse_mode=ParseMode.HTML,
+                    protect_content=bool(settings.get("protect",False)),reply_markup=rows)
+            else:
+                if getattr(media,"file_unique_id",None)!=f.uid:
+                    if not quiet:await client.send_message(chat_id,"The storage reference no longer matches this file. Its record has been retained.")
+                    return False
+                await remember(ctx.series_catalog,f,source)
+                sent=await client.copy_message(chat_id=chat_id,from_chat_id=f.channel,message_id=f.message_id,
+                    caption=caption,parse_mode=ParseMode.HTML,protect_content=bool(settings.get("protect",False)),reply_markup=rows)
             break
         except FloodWait as e:
             if attempt==2:
@@ -987,7 +1003,7 @@ async def deliver_file(ctx, client, chat_id: int, f, quiet=False):
             except Exception: pass
             return False
     if not sent: return False
-    if minutes and getattr(sent,"id",None):
+    if minutes and chat_id not in ctx.cfg.file_channels and getattr(sent,"id",None):
         try: await ctx.store.schedule_delete(chat_id,sent.id,time.time()+minutes*60)
         except Exception: log.exception("could not schedule deletion for series file message %s",sent.id)
     await ctx.series_catalog.bump_hit(f.sid)
