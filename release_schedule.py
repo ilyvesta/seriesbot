@@ -15,6 +15,15 @@ MAX_PAGES=6
 MAX_SEASONS=3
 LOOKBACK=7
 LOOKAHEAD=7
+# TMDB TV genre IDs: Action/Adventure, Animation, Comedy, Crime, Drama,
+# Family, Kids, Mystery, Sci-Fi/Fantasy, War/Politics, Western.
+SCRIPTED={10759,16,35,80,18,10751,10762,9648,10765,10768,37}
+UNSCRIPTED={10763,10764,10766,10767}
+
+def relevant(row):
+    genres=set(row.get("genre_ids") or [g.get("id") for g in row.get("genres",[]) if isinstance(g,dict)])
+    return not (genres & UNSCRIPTED and not genres & SCRIPTED)
+
 
 def local_now(now=None):
     now=now or datetime.now(LAGOS)
@@ -91,24 +100,28 @@ class TMDB:
 
 async def discover(api,now=None,pinned=()):
     today=local_now(now).date(); start=today-timedelta(days=LOOKBACK); end=today+timedelta(days=LOOKAHEAD)
-    candidates={}; trends={}
+    candidates={}; trends={}; trending_rows={}
+    pinned_ids=list(dict.fromkeys(x for x in pinned if type(x) is int and x>0))[:40]
     for window in ("day","week"):
         data=await api.get("trending/tv/"+window)
         for i,r in enumerate(data.get("results",[]),1):
-            if type(r.get("id")) is int:trends.setdefault(r["id"],{})[window]=i
+            if type(r.get("id")) is int and not r.get("adult"):
+                trends.setdefault(r["id"],{})[window]=i
+                if relevant(r):trending_rows[r["id"]]=r
     for page in range(1,MAX_PAGES+1):
         data=await api.get("discover/tv",{"air_date.gte":start.isoformat(),"air_date.lte":end.isoformat(),
-                    "sort_by":"popularity.desc","include_adult":"false","timezone":"Africa/Lagos","page":page})
+                    "sort_by":"popularity.desc","include_adult":"false","timezone":"Africa/Lagos","with_genres":"|".join(map(str,sorted(SCRIPTED))),"page":page})
         for r in data.get("results",[]):
-            if type(r.get("id")) is int and r["id"]>0 and not r.get("adult"):candidates[r["id"]]=r
+            if type(r.get("id")) is int and r["id"]>0 and not r.get("adult") and relevant(r):candidates[r["id"]]=r
         if page>=int(data.get("total_pages") or 1):break
     # Explicitly tracked productions are checked even outside the discovery pages.
-    ids=list(dict.fromkeys(x for x in pinned if type(x) is int and x>0))[:40]
+    ids=list(pinned_ids)
+    ids += [tid for tid in sorted(trending_rows,key=lambda tid:(min(trends[tid].values()),-popularity(trending_rows[tid]),tid)) if tid not in ids][:30]
     ids+= [r["id"] for r in sorted(candidates.values(),key=lambda r:(-popularity(r),r["id"])) if r["id"] not in ids]
     ids=ids[:MAX_SHOWS]
     async def details(tid):
         d=await api.get("tv/"+str(tid))
-        if d.get("id")!=tid or d.get("adult"):return None
+        if d.get("id")!=tid or d.get("adult") or (tid not in pinned_ids and not relevant(d)):return None
         season_ids=set()
         for k in ("last_episode_to_air","next_episode_to_air"):
             e=d.get(k) or {}; sn=e.get("season_number")
@@ -117,14 +130,14 @@ async def discover(api,now=None,pinned=()):
             sn=s.get("season_number"); day=date_value(s.get("air_date"))
             if type(sn) is int and sn>0 and day and start<=day<=end:season_ids.add(sn)
         if not season_ids and type(d.get("number_of_seasons")) is int and d["number_of_seasons"]>0:season_ids.add(d["number_of_seasons"])
-        if len(season_ids)>MAX_SEASONS:raise RuntimeError("Provider season scope exceeds bound")
+        season_ids=set(sorted(season_ids,reverse=True)[:MAX_SEASONS])
         seasons=[]
         for sn in sorted(season_ids):
             seasons.append(await api.get(f"tv/{tid}/season/{sn}"))
         episodes=extract_episodes(tid,seasons,start,end)
         return {"tmdb":tid,"title":str(d.get("name") or "")[:150],"first_air_date":d.get("first_air_date"),
                 "popularity":popularity(d),"votes":int(d.get("vote_count") or 0),
-                "trending":trends.get(tid,{}),"episodes":episodes}
+                "trending":trends.get(tid,{}),"episodes":episodes,"pinned":tid in pinned_ids}
     rows=[]
     # Batch task creation too; the per-request semaphore limits concurrency.
     for i in range(0,len(ids),8):
