@@ -100,7 +100,7 @@ def home_screen(s: dict, name: str, films: int, files: int | None = None, userna
     rows: Rows = [[Btn("🔍 Search series", "ss:searchprompt")],
                   [Btn("🔥 Trending", "ss:discover:trending"), Btn("🆕 Recently added", "ss:discover:new")],
                   [Btn("🎲 Surprise me", "ss:surprise"),Btn("🔖 Watchlist", "ml")],
-                  [Btn("🕒 Recent activity","ss:discover:activity"),Btn("⚙️ Preferences","ss:prefs:menu")],
+                  [Btn("⚙️ Preferences","ss:prefs:menu")],
                   [Btn("Discover","dc"),Btn("How it works","nav:help"),Btn("About","nav:about")],
                   [Btn("💛 Support / Donate", "nav:donate"), Btn("🌟 Supporters Wall", "dn:wall")]]
     film_bot = (s.get("film_bot") or "EricRohmerBot").lstrip("@")
@@ -298,7 +298,7 @@ def settings_screen(s: dict, info: dict | None = None) -> tuple[str, Rows]:
              f"Protect content: {'on' if s['protect'] else 'off'}  (no forwarding)", "",
              "<b>Shows</b>",
              f"Curated Discover lists: {len(curated)} list(s) · {curated_shows} show(s)  ·  /curated",
-             f"Daily updates (10:10 AM Lagos): {d_on}  ·  channel: {escape(str(d_ch))}  ·  manual shows: {len(d_shows)}  ·  /seriesdigest", "",
+             f"Daily updates (1 PM Lagos): {d_on}  ·  channel: {escape(str(d_ch))}  ·  manual shows: {len(d_shows)}  ·  /seriesdigest", "",
              "<b>Groups and joining</b>",
              f"Answer in groups: {'on' if s.get('groups', True) else 'off'}  ·  /groupsettings",
              f"Force-join: {f'{len(fs)} channel(s)' if fs else 'off'}  ·  /forcesub list",
@@ -346,21 +346,28 @@ def series_digest_settings_screen(s: dict) -> tuple[str, Rows]:
     mode_line = (f"<b>One-tap copy → Group</b> (<a href=\"{escape(glink, quote=True)}\">link</a>)"
                  if glink else "<b>Bot DM deep links</b>")
     lines = [
-        "<b>Series Digest</b> · you approve every post",
+        "<b>Vesta · Series Digest Control Centre</b>",
         "",
         f"Update channel: {ch_line}",
+        f"Publishing: <b>{'enabled' if s.get('series_digest_enabled') else 'disabled'}</b>",
         f"Covered up to: <b>{escape(fmt(last_cut)) if last_cut else 'nothing yet'}</b> (Lagos)",
         f"Last post: <b>{escape(fmt(post.get('sent_at'))) if post.get('sent_at') else 'none yet'}</b>",
         f"Shows per digest: <b>{cap}</b> · Destination: {mode_line}",
         f"Footer: <b>{escape(footer) if footer.strip() else 'none'}</b>",
-        f"Digest Shows (always eligible): <b>{len(manual_shows)}</b> · also auto-eligible: release year <b>2026+</b>",
+        f"Tracked shows: <b>{len(manual_shows)}</b> · TMDB airing discovery",
+        f"Automatic deadline: <b>{'1 PM Lagos' if s.get('series_digest_deadline',True) else 'off'}</b>",
+        f"Schedule and admin briefing: <b>{'on' if s.get('series_schedule_enabled',True) else 'off'}</b>",
         "",
-        "Nothing is posted automatically. <b>Preview &amp; send</b> shows what would go out, lets you reorder, drop or swap shows, then posts it. "
-        "Only each show's newest season and newest episodes are listed.",
-        "After posting, <b>Edit last post</b> adds shows indexed since and re-orders it; whatever is indexed after the edit goes in the next digest.",
+        "Preview &amp; send before 1 PM, or let the deadline publish the popularity-ranked digest automatically. Drop or swap shows as needed. "
+        "Scheduled episodes are included only when newly available; manual picks retain legacy rules.",
+        "After posting, Edit last post adds new episodes; only indexed files count as available.",
     ]
     rows = [
         [Btn("📝 Preview & send digest", "sdg:prev")],
+        [Btn("Publishing: "+("on" if s.get("series_digest_enabled") else "off"),"sdg:tog")],
+        [Btn("Missing releases", "sdg:missing"), Btn("Expected / upcoming", "sdg:upcoming")],
+        [Btn("Weekly calendar", "sdg:calendar"), Btn("Schedule on/off", "sdg:schedule")],
+        [Btn("1 PM auto-send on/off", "sdg:deadline")],
     ]
     if post.get("message_id"):
         rows.append([Btn("✏️ Edit last post", "sdg:edit")])
@@ -386,6 +393,7 @@ def group_settings_screen(s: dict) -> tuple[str, Rows]:
         f"Group Images: <b>{'ON' if s.get('group_images_enabled', True) else 'OFF'}</b>\n"
         f"Group artwork: <b>{image_style(s,True).title()}</b> · private: <b>{image_style(s).title()}</b>\n"
         f"Group reactions: <b>{'ON' if s.get('group_reactions',False) else 'OFF'}</b>\n"
+        f"Private search reactions: <b>{'ON' if s.get('private_reactions',False) else 'OFF'}</b>\n"
         f"Hide near-duplicates: <b>{'ON' if s.get('hide_near_duplicates',False) else 'OFF'}</b>\n"
         f"Max Query Length: <b>{s.get('group_max_len', 60)} chars</b>\n"
         f"Series Group: <b>{escape(s.get('series_group') or 'Not set')}</b>\n\n"
@@ -399,7 +407,8 @@ def group_settings_screen(s: dict) -> tuple[str, Rows]:
         [Btn(f"Metadata: {'ON' if s.get('group_metadata_enabled', True) else 'OFF'}", "gst:meta"),
          Btn(f"Images: {'ON' if s.get('group_images_enabled', True) else 'OFF'}", "gst:img")],
         [Btn(f"Group art: {image_style(s,True).title()}", "gst:style"), Btn(f"Private art: {image_style(s).title()}", "gst:privateart")],
-        [Btn(f"Reactions: {'ON' if s.get('group_reactions',False) else 'OFF'}", "gst:react"), Btn(f"Hide duplicates: {'ON' if s.get('hide_near_duplicates',False) else 'OFF'}", "gst:dupes")],
+        [Btn(f"Group reactions: {'ON' if s.get('group_reactions',False) else 'OFF'}", "gst:react"), Btn(f"Hide duplicates: {'ON' if s.get('hide_near_duplicates',False) else 'OFF'}", "gst:dupes")],
+        [Btn(f"Private reactions: {'ON' if s.get('private_reactions',False) else 'OFF'}", "gst:privreact")],
         [Btn("‹ Settings", "st:refresh"), Btn("Close", "dx")]
     ]
     return text, rows

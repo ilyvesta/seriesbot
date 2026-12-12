@@ -229,11 +229,14 @@ async def search(ctx, client, show, uid: int, query: str, group: bool=False):
             t,r=await season_screen(ctx,sid,target_season,uid,group=group)
         else:
             t,r=await show_screen(ctx,sid,uid=uid,group=group)
+        if not hasattr(t,"poster"):
+            from series_metadata import decorate
+            t,r=await decorate(ctx,sid,uid,t,r,group)
         sent=await show(t,r)
         if sent:
             now=time.monotonic(); ctx.series_sessions={k:v for k,v in ctx.series_sessions.items() if v.get("until",0)>now}
             if len(ctx.series_sessions)>=400: ctx.series_sessions.pop(next(iter(ctx.series_sessions)),None)
-            ctx.series_sessions[(sent.chat.id,sent.id)]={"origin":"direct","owner":uid,"group":bool(group),"research_result":True,"until":now+1800,"series_card":bool(getattr(t,"poster",None) and getattr(sent,"photo",None))}
+            ctx.series_sessions[(sent.chat.id,sent.id)]={"origin":"direct","owner":uid,"group":bool(group),"research_result":True,"until":now+1800,"series_card":bool(getattr(t,"poster",None) and getattr(sent,"photo",None)),"card_sid":getattr(t,"sid",None),"card_photo":getattr(t,"poster",None)}
             ctx.watch(sent.chat.id,sent.id,await _result_ttl(ctx,group))
         from search_experience import result
         missing=any((b.data or "").startswith(("ss:reqep:","ss:reqseason:")) for row in r for b in row) and not any((b.data or "").startswith("ss:file:") for row in r for b in row)
@@ -380,9 +383,6 @@ async def show_screen(ctx, sid, page=0, uid=None, back_results=False, back_disco
     if packs: rows.append([Btn(f"Season / series packs · {len(packs)}",f"ss:packs:{sid}")])
     movies=await ctx.series_catalog.show_movies(sid)
     if movies: rows.append([Btn(f"Movies · {len(movies)}",f"ss:movies:{sid}")])
-    if uid is not None:
-        prog=await ctx.series_catalog.get_progress(uid,sid)
-        if prog: rows.insert(0,[Btn(f"Continue: E{int(prog['episode']):02d}",f"ss:continue:{sid}")])
     # Only gaps between indexed seasons are requestable.
     if seasons:
         gaps=[n for n in range(seasons[0],seasons[-1]+1) if n not in set(seasons)] if seasons[0]<1900 else []
@@ -410,9 +410,6 @@ async def season_screen(ctx,sid,season,uid=None,back_results=False,back_discover
     if len(ordered_res)==1:
         t,r=await resolution_screen(ctx,sid,season,ordered_res[0] or "unknown",0,back_results=back_results,back_discover=back_discover)
         if uid is not None:
-            prog=await ctx.series_catalog.get_progress(uid,sid)
-            if prog and (int(prog.get("season",-1))==int(season) or (int(season)==1 and int(prog.get("season",-1))==0)):
-                r.insert(0,[Btn(f"Continue: E{int(prog['episode']):02d}",f"ss:continue:{sid}")])
             following=sid in await ctx.series_catalog.watchlist(uid)
             r.append([Btn("✅ Following · tap to unfollow" if following else "🔔 Follow this show",f"ss:save:{sid}")])
         if uid is not None and ctx.is_admin(uid) and not group:
@@ -430,10 +427,6 @@ async def season_screen(ctx,sid,season,uid=None,back_results=False,back_discover
         fs=categories[res]; eps={e for f in fs for e in f.episodes}
         rows.append([Btn(f"{res or 'Unknown'} · {len(eps)} episodes",f"ss:res:{sid}:{season}:{res or 'unknown'}")])
     for f in sorted(packs,key=_index_order,reverse=True)[:8]: rows.append([Btn(f"Pack · {_file_label(f)}"[:60],f"ss:file:{f.uid}")])
-    if uid is not None:
-        prog=await ctx.series_catalog.get_progress(uid,sid)
-        if prog and (int(prog.get('season',-1))==int(season) or (int(season)==1 and int(prog.get('season',-1))==0)):
-            rows.insert(0,[Btn(f"Continue: E{int(prog['episode']):02d}",f"ss:continue:{sid}")])
     specials=[f for f in files if getattr(f,"special",False)]
     if specials: rows.append([Btn(f"Specials / OVA · {len(specials)}",f"ss:specials:{sid}:{season}")])
     movies=await ctx.series_catalog.show_movies(sid)
@@ -891,14 +884,6 @@ async def discover_screen(ctx,which,uid):
             d=await ctx.series_catalog.get_show(sid)
             if d: rows.append(d)
         title=curated[0]["name"] if curated else (settings.get("series_picks_name") or "Editor picks")
-    elif which=="activity":
-        progress=[d async for d in ctx.series_catalog.progress.find({"uid":int(uid)}).sort("updated",-1).limit(15)]
-        buttons=[]
-        for p in progress:
-            d=await ctx.series_catalog.get_show(p["sid"])
-            if d:buttons.append([Btn(f"{d['title']} · S{p['season']:02d}E{p['episode']:02d}"[:60],f"ss:jumpep:{d['_id']}:{p['season']}:{p['episode']}")])
-        buttons.append([Btn("‹ Home","nav:home")])
-        return "<b>Recent activity</b>\n"+("Recently delivered episodes." if progress else "No recent episode deliveries yet."),buttons
     elif which=="mylist":
         sids=await ctx.series_catalog.watchlist(uid); rows=[]
         for sid in sids[:30]:
@@ -982,12 +967,28 @@ async def deliver_file(ctx, client, chat_id: int, f, quiet=False):
     sent=None
     for attempt in (1,2):
         try:
-            sent=await client.copy_message(chat_id=chat_id,from_chat_id=f.channel,message_id=f.message_id,
-                caption=caption,parse_mode=ParseMode.HTML,protect_content=bool(settings.get("protect",False)),
-                reply_markup=kb([
-                    [Btn("Report a problem",f"ss:report:{f.uid}")],
-                    [Btn("Media Information",f"ss:mediainfo:{f.uid}")],
-                ]))
+            # Keep the original copy behaviour. Capture a reusable ID from a
+            # verified source before copying, without deleting any catalogue record.
+            source=await client.get_messages(f.channel,f.message_id)
+            from media_reference import remember
+            rows=kb([
+                [Btn("Report a problem",f"ss:report:{f.uid}")],
+                [Btn("Media Information",f"ss:mediainfo:{f.uid}")],
+            ])
+            media=getattr(source,"document",None) or getattr(source,"video",None) or getattr(source,"audio",None)
+            if not source or getattr(source,"empty",False) or not media:
+                if not getattr(f,"tg_file_id",None):
+                    if not quiet:await client.send_message(chat_id,"This file is currently unavailable from its storage channel. Its record has been retained for recovery.")
+                    return False
+                sent=await client.send_cached_media(chat_id,f.tg_file_id,caption=caption,parse_mode=ParseMode.HTML,
+                    protect_content=bool(settings.get("protect",False)),reply_markup=rows)
+            else:
+                if getattr(media,"file_unique_id",None)!=f.uid:
+                    if not quiet:await client.send_message(chat_id,"The storage reference no longer matches this file. Its record has been retained.")
+                    return False
+                await remember(ctx.series_catalog,f,source)
+                sent=await client.copy_message(chat_id=chat_id,from_chat_id=f.channel,message_id=f.message_id,
+                    caption=caption,parse_mode=ParseMode.HTML,protect_content=bool(settings.get("protect",False)),reply_markup=rows)
             break
         except FloodWait as e:
             if attempt==2:
@@ -1002,13 +1003,10 @@ async def deliver_file(ctx, client, chat_id: int, f, quiet=False):
             except Exception: pass
             return False
     if not sent: return False
-    if minutes and getattr(sent,"id",None):
+    if minutes and chat_id not in ctx.cfg.file_channels and getattr(sent,"id",None):
         try: await ctx.store.schedule_delete(chat_id,sent.id,time.time()+minutes*60)
         except Exception: log.exception("could not schedule deletion for series file message %s",sent.id)
     await ctx.series_catalog.bump_hit(f.sid)
-    if f.episodes:
-        try: await ctx.series_catalog.save_progress(chat_id, f.sid, f.season, max(f.episodes), f.resolution)
-        except Exception: log.exception("could not save series progress")
     ctx.stats.add("f")
     try: await ctx.series_catalog.bump_user_stat(chat_id,"downloads")
     except Exception: pass
@@ -1022,6 +1020,47 @@ _GROUP_NAV_HEADS = {
     "reqshow", "reqseason", "reqep", "discover", "surprise",
 }
 
+
+# Only subviews whose callback explicitly names the same series may retain
+# that series artwork. Lists, preferences, and unrelated titles never inherit it.
+_CARD_SUBVIEWS={"show","shows","season","jump","backshow","res","respage","goto","range","ep","jumpep","missing","missall","packs","specials","subs","subspage","movies","save","pick","adminfiles"}
+def _card_sid_for_action(state,head,arg):
+    if head in _CARD_SUBVIEWS:return str(arg).split(":",1)[0]
+    if head in ("selpage","selchoose") and state and state.get("origin")=="selection":
+        return str(arg) if head=="selchoose" else state.get("sid")
+    return None
+
+def _recover_card_state(state,msg,head,arg):
+    """Recover same-show context from the current keyboard after session eviction.
+    Generic welcome/discover images and multi-show search results are not evidence.
+    Never infer ownership of an old group message from the person clicking it.
+    """
+    if not getattr(msg,"photo",None) or (state and state.get("series_card")):
+        return state
+    sid=_card_sid_for_action(state,head,arg)
+    if not sid or not re.fullmatch(r"[a-f0-9]{12}",sid):
+        return state
+    anchors=set()
+    for row in getattr(getattr(msg,"reply_markup",None),"inline_keyboard",None) or []:
+        for btn in row:
+            data=getattr(btn,"callback_data",None) or ""
+            parts=data.split(":")
+            if len(parts)>=3 and parts[0]=="ss" and parts[1] in (_CARD_SUBVIEWS-{"show","backshow","save","pick"}):
+                if re.fullmatch(r"[a-f0-9]{12}",parts[2]):anchors.add(parts[2])
+    if anchors!={sid}:
+        return state
+    recovered=dict(state or {})
+    recovered.update(series_card=True,card_sid=sid,card_photo=getattr(msg.photo,"file_id",None))
+    return recovered
+
+def _card_edit_intent(state,head,arg,text,photo):
+    if not state or not state.get("series_card") or not photo:return False
+    sid=state.get("card_sid")
+    if not sid:return False
+    if hasattr(text,"poster"):
+        return bool(text.poster and getattr(text,"sid",None)==sid)
+    if head=="backshow" and state.get("origin")=="results":return False
+    return _card_sid_for_action(state,head,arg)==sid
 
 @_timed("callback")
 async def callback(ctx,client,cb,head,arg):
@@ -1037,21 +1076,46 @@ async def callback(ctx,client,cb,head,arg):
             # alone fails on photos, leaving every button on Discover inert.
             # Non-card navigation must not retain a previous series poster.
             from series_metadata import SeriesCard
-            if not hasattr(text,"poster") and getattr(msg,"photo",None) and state_cur and state_cur.get("series_card"):
+            card_state=_recover_card_state(state_cur,msg,head,arg)
+            keep_photo=_card_edit_intent(card_state,head,arg,text,getattr(msg,"photo",None)) and not new_photo
+            if not keep_photo and not hasattr(text,"poster") and not getattr(msg,"photo",None):
+                view_sid=_card_sid_for_action(state_cur,head,arg)
+                if view_sid and head not in ("save","pick","adminfiles","backshow"):
+                    from series_metadata import decorate
+                    text,rows=await decorate(ctx,view_sid,uid,text,rows,is_group_msg)
+            if not keep_photo and not hasattr(text,"poster") and getattr(msg,"photo",None) and state_cur and state_cur.get("series_card"):
                 text=SeriesCard(text,new_photo)
-            res = await edit_of(msg, new_photo=new_photo)(text, rows)
+            res = await edit_of(msg, new_photo=new_photo,keep_photo=keep_photo)(text, rows)
             target_msg = res if getattr(res, "id", None) else msg
             ttl=await _result_ttl(ctx, is_group_msg)
             sessions = getattr(ctx,"series_sessions",{})
-            old_state=sessions.get((msg.chat.id,msg.id))
-            if old_state:
-                if hasattr(text,"poster"):old_state["series_card"]=bool(text.poster and getattr(target_msg,"photo",None))
+            old_key=(msg.chat.id,msg.id)
+            old_state=sessions.get(old_key)
+            if keep_photo and card_state is not state_cur:
+                if old_state is None:
+                    old_state={"origin":"direct","owner":None if is_group_msg else uid,"group":is_group_msg}
+                    sessions[old_key]=old_state
+                old_state.update({k:card_state[k] for k in ("series_card","card_sid","card_photo")})
+            if old_state is None and hasattr(text,"poster") and text.poster and getattr(text,"sid",None):
+                old_state={"origin":"direct","owner":uid,"group":is_group_msg}
+                sessions[old_key]=old_state
+            if old_state is not None:
+                if not keep_photo and hasattr(text,"poster"):
+                    old_state["series_card"]=bool(text.poster and getattr(target_msg,"photo",None) and getattr(text,"sid",None))
+                    old_state["card_sid"]=getattr(text,"sid",None) if old_state["series_card"] else None
+                    old_state["card_photo"]=text.poster if old_state["series_card"] else None
                 old_state["until"]=time.monotonic()+max(1800,ttl*60+60)
                 if target_msg.id != msg.id:
                     sessions[(target_msg.chat.id, target_msg.id)] = old_state
+                    sessions.pop(old_key,None)
+                    getattr(ctx,"expiry",{}).pop(old_key,None)
+            if target_msg.id != msg.id:
+                getattr(ctx,"expiry",{}).pop(old_key,None)
             ctx.watch(target_msg.chat.id,target_msg.id,ttl)
+            return target_msg
         except Exception:
             log.exception("series screen edit failed")
+            return None
     try:
         if head=="noop": await cb.answer(); return True
         state_cur = getattr(ctx, "series_sessions", {}).get((msg.chat.id, msg.id))
@@ -1173,7 +1237,9 @@ async def callback(ctx,client,cb,head,arg):
             await edit("<b>Preferences</b>\nSeries information: "+("Hidden" if hidden else "Shown")+"\nFile delivery and existing quality navigation are unchanged.",[[Btn("Show series information" if hidden else "Hide series information","ss:prefs:toggle")],[Btn("‹ Home","nav:home")]])
             await cb.answer();return True
         if head=="discover":
-            if arg in ("mylist","activity") and is_group_msg:
+            if arg=="activity":
+                await cb.answer("Recent activity has been retired. Use search or My List.",show_alert=True);return True
+            if arg=="mylist" and is_group_msg:
                 await cb.answer("Open SeriesBot privately for personal activity.",show_alert=True);return True
             settings=await ctx.settings()
             p_imgs=settings.get("page_images") or {}
@@ -1184,9 +1250,10 @@ async def callback(ctx,client,cb,head,arg):
             else:
                 t,r=await discover_screen(ctx,arg,uid)
                 img=p_imgs.get("mylist" if arg=="mylist" else "discover") or p_imgs.get("discover") or p_imgs.get("welcome") or settings.get("image")
-                await edit(t,r,new_photo=img)
-                sessions=getattr(ctx,"series_sessions",{})
-                sessions[(msg.chat.id,msg.id)]={"origin":"discover","discover_which":arg,"owner":uid,"group":is_group_msg,"until":time.monotonic()+1800}
+                target_msg=await edit(t,r,new_photo=img)
+                if target_msg is not None:
+                    sessions=getattr(ctx,"series_sessions",{})
+                    sessions[(target_msg.chat.id,target_msg.id)]={"origin":"discover","discover_which":arg,"owner":uid,"group":is_group_msg,"until":time.monotonic()+1800}
             await cb.answer(); return True
         if head=="surprise":
             import random
@@ -1454,13 +1521,7 @@ async def callback(ctx,client,cb,head,arg):
                 st=ctx.series_sessions.get((msg.chat.id,msg.id),{}); t,r=await resolution_screen(ctx,sid,int(season),res,-1,int(lo),int(hi),back_results=st.get("origin")=="results",back_discover=st.get("discover_which") if st.get("origin")=="discover" else None)
             await edit(t,r); await cb.answer(); return True
         if head=="continue":
-            sid=arg; prog=await ctx.series_catalog.get_progress(uid,sid)
-            if not prog: await cb.answer("No saved progress.",show_alert=True); return True
-            season=int(prog["season"]); res=prog.get("resolution") or "unknown"; lo=int(prog["episode"])
-            if season==0 and await _show_seasons(ctx,sid)==[1]: season=1
-            _,items,_,by_ep=await _resolution_items(ctx,sid,season,res)
-            hi=max(by_ep) if by_ep else lo
-            st=ctx.series_sessions.get((msg.chat.id,msg.id),{}); t,r=await resolution_screen(ctx,sid,season,res,-1,lo,hi,back_results=st.get("origin")=="results",back_discover=st.get("discover_which") if st.get("origin")=="discover" else None); await edit(t,r); await cb.answer(); return True
+            await cb.answer("Continue has been retired. Open the show to choose an episode.",show_alert=True); return True
         if head=="ep":
             sid,season,ep=arg.split(":",2); st=ctx.series_sessions.get((msg.chat.id,msg.id),{}); t,r=await episode_screen(ctx,sid,int(season),int(ep),back_results=st.get("origin")=="results",back_discover=st.get("discover_which") if st.get("origin")=="discover" else None); await edit(t,r); await cb.answer(); return True
         if head=="season":
@@ -3664,18 +3725,18 @@ async def autoruns_report(ctx, client, apply=False, max_runs=60):
     return "\n".join(lines)[:3900]
 
 
-# ------------------------------------------------------------------ daily series digest (10:10 AM Africa/Lagos)
+# ------------------------------------------------------------------ daily series digest (1 PM Africa/Lagos)
 from datetime import date as _date, datetime as _datetime, timedelta as _timedelta, timezone as _timezone
 
 _SERIES_LAGOS = _timezone(_timedelta(hours=1))
 _TRAILING_SHOW_YEAR_RE = re.compile(r"(?:\(\s*((?:19|20)\d{2})\s*\)|(?:^|\s)((?:19|20)\d{2}))\s*$")
 
 
-def series_lagos_cutoff_ts(d: _date, hour: int = 10, minute: int = 10) -> float:
+def series_lagos_cutoff_ts(d: _date, hour: int = 13, minute: int = 0) -> float:
     return _datetime(d.year, d.month, d.day, hour, minute, 0, tzinfo=_SERIES_LAGOS).timestamp()
 
 
-def series_latest_due_cutoff(now: _datetime | None = None, hour: int = 10, minute: int = 10) -> float:
+def series_latest_due_cutoff(now: _datetime | None = None, hour: int = 13, minute: int = 0) -> float:
     cur = now or _datetime.now(_SERIES_LAGOS)
     local = cur.astimezone(_SERIES_LAGOS) if cur.tzinfo else cur.replace(tzinfo=_SERIES_LAGOS)
     today_cut = _datetime(local.year, local.month, local.day, hour, minute, 0, tzinfo=_SERIES_LAGOS)
@@ -3823,6 +3884,8 @@ async def open_show_by_id(ctx, show, uid: int, sid: str, season=None, resolution
         ctx.series_sessions[(sent.chat.id, sent.id)] = {
             "origin": "direct",
             "series_card": bool(getattr(t,"poster",None) and getattr(sent,"photo",None)),
+            "card_sid": getattr(t,"sid",None),
+            "card_photo": getattr(t,"poster",None),
             "owner": uid,
             "group": False,
             "until": now + 1800,
@@ -3931,83 +3994,12 @@ def format_series_digest_messages(entries: list[dict], bot_username: str, day_la
 
 
 async def maybe_send_series_digest(ctx, client, now: _datetime | None = None, force: bool = False) -> dict:
-    if getattr(ctx, "series_catalog", None) is None:
-        return {"published": 0, "reason": "no_catalog"}
-    s = await ctx.settings()
-    if not force and not s.get("series_digest_auto"):
-        return {"published": 0, "reason": "manual_mode"}            # digests are approved and sent from the control panel
-    if not s.get("series_digest_enabled") or not s.get("series_digest_channel"):
-        return {"published": 0, "reason": "disabled_or_unconfigured"}
-    cur_now = now or _datetime.now(_SERIES_LAGOS)
-    due_cutoff = series_latest_due_cutoff(cur_now, 10, 10)
-    last_cutoff = s.get("series_digest_last_cutoff")
-    if last_cutoff is None:
-        if not force:
-            await ctx.set_setting("series_digest_last_cutoff", due_cutoff)
-            return {"published": 0, "reason": "initialized"}
-        last_cutoff = 0.0
-    if not force and due_cutoff <= float(last_cutoff):
-        return {"published": 0, "reason": "not_due"}
-
-    by_sid, shows_map = await ctx.series_catalog.series_digest_candidates(float(last_cutoff), due_cutoff)
-    if not by_sid:
-        await ctx.set_setting("series_digest_last_cutoff", due_cutoff)
-        return {"published": 0, "reason": "no_candidates"}
-
-    manual_list = get_digest_shows(s)
-    eligible_manual_sids: set[str] = set()
-    eligible_preadd_keys: set[str] = set()
-    for entry in manual_list:
-        added_at = float(entry.get("added_at") or 0)
-        if added_at <= due_cutoff:
-            eligible_manual_sids.add(entry["sid"])
-            resolved = await ctx.series_catalog.resolve_alias(entry["sid"])
-            eligible_manual_sids.add(resolved)
-            if entry.get("preadd") and entry.get("year") is None:
-                k = core_key(normalize(entry["title"]))
-                if k:
-                    eligible_preadd_keys.add(k)
-
-    entries: list[dict] = []
-    for sid, recs in by_sid.items():
-        show_doc = shows_map.get(sid) or {}
-        title = str(show_doc.get("title") or (recs[0].show if recs else sid))
-        year = show_doc.get("year") if "year" in show_doc else (recs[0].year if recs else None)
-        eff_year = _parsed_show_year(title, year)
-        title_key = core_key(normalize(title))
-        is_manual = (sid in eligible_manual_sids) or (title_key in eligible_preadd_keys)
-        is_auto_2026 = eff_year is not None and eff_year >= 2026
-        if not (is_manual or is_auto_2026):
-            continue
-        newest_ts = max(ctx.series_catalog.indexed_at_sec(r.indexed_at) for r in recs)
-        entries.append({
-            "sid": sid,
-            "title": title,
-            "year": year,
-            "summary": summarize_show_updates(recs),
-            "newest_ts": newest_ts,
-            "manual": is_manual,
-            "auto_2026": is_auto_2026,
-        })
-
-    if not entries:
-        await ctx.set_setting("series_digest_last_cutoff", due_cutoff)
-        return {"published": 0, "reason": "none_eligible"}
-
-    entries.sort(key=lambda x: (-float(x["newest_ts"]), str(x["title"]).lower(), str(x["sid"])))
-    bot_user = getattr(ctx, "bot_username", "") or (getattr(getattr(client, "me", None), "username", None) or "")
-    day_label = _datetime.fromtimestamp(due_cutoff, tz=_SERIES_LAGOS).strftime("%Y-%m-%d")
-    messages = format_series_digest_messages(entries, bot_user, day_label)
-    ch = s["series_digest_channel"]
-    for text in messages:
-        while True:
-            try:
-                await client.send_message(ch, text, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
-                break
-            except FloodWait as e:
-                await asyncio.sleep(e.value + 1)
-    await ctx.set_setting("series_digest_last_cutoff", due_cutoff)
-    return {"published": len(entries), "reason": "sent", "cutoff": due_cutoff}
+    """Compatibility entry point: the v18 deadline owns automatic publishing."""
+    from digest_v18 import deadline_tick
+    if force:
+        return {"published":0,"reason":"use_digest_preview"}
+    await deadline_tick(ctx,client,now)
+    return {"reason":"deadline_checked"}
 
 
 # ------------------------------------------------------------------ digest control panel (manual, with preview)
@@ -4086,14 +4078,35 @@ def digest_summary(records: list, latest_season: int, prev_max_ep: int | None) -
     return bounded_summary(bits) if bits else None
 
 
-async def build_digest_entry(ctx, sid: str, show_doc: dict | None, since: float, until: float) -> dict | None:
+async def scheduled_digest_summary(cat,sid,recs,slots,since):
+    """Only scheduled slots that become available for the first time.
+    A missing earlier episode remains newsworthy even if a later one exists.
+    """
+    from series_catalog import VIDEO_EXTS,unsupported_file
+    found={(r.season,int(e)) for r in recs if r.kind=="episode" and not r.special for e in r.episodes} & slots
+    before={"$or":[{"indexed_at":{"$gt":1e12,"$lte":int(float(since)*1_000_000_000)}},
+                   {"indexed_at":{"$lte":float(since)}},{"indexed_at":None}]}
+    for season in sorted({s for s,e in found}):
+        nums=[e for s,e in found if s==season]
+        async for d in cat.files.find({"sid":sid,"season":season,"episodes":{"$in":nums},"kind":"episode","special":{"$ne":True},**before},
+                                       {"episodes":1,"name":1,"ext":1}):
+            if str(d.get("ext") or "").casefold() not in VIDEO_EXTS or unsupported_file(d.get("name"),d.get("ext")):continue
+            found.difference_update((season,int(e)) for e in d.get("episodes",[]))
+    from episode_queries import bounded_summary
+    return bounded_summary([f"S{s:02d}: {_format_ep_ranges([e for season,e in found if season==s])}" for s in sorted({s for s,e in found})]) if found else None
+
+
+async def build_digest_entry(ctx, sid: str, show_doc: dict | None, since: float, until: float, slots=None, allow_legacy=True) -> dict | None:
     cat = ctx.series_catalog
     recs = await cat.digest_window_files(sid, since, until)
+    from series_catalog import VIDEO_EXTS
+    recs=[r for r in recs if (r.ext or "").casefold() in VIDEO_EXTS]
     if not recs:
         return None
-    latest = await cat.latest_season(sid)
-    latest = int(latest or 0)
-    summary = digest_summary(recs, latest, await cat.max_episode_before(sid, latest, since))
+    summary=await scheduled_digest_summary(cat,sid,recs,slots,since) if slots else None
+    if not summary and allow_legacy:
+        latest = int(await cat.latest_season(sid) or 0)
+        summary = digest_summary(recs, latest, await cat.max_episode_before(sid, latest, since))
     if not summary:
         return None
     show_doc = show_doc or {}
@@ -4103,7 +4116,7 @@ async def build_digest_entry(ctx, sid: str, show_doc: dict | None, since: float,
             "newest_ts": max(cat.indexed_at_sec(r.indexed_at) for r in recs)}
 
 
-async def _digest_eligible(ctx, s: dict, pool: dict, shows_map: dict) -> set[str]:
+async def _digest_eligible(ctx, s: dict, pool: dict, shows_map: dict, scheduled=None) -> set[str]:
     manual_sids: set[str] = set(); preadd_keys: set[str] = set()
     for entry in get_digest_shows(s):
         manual_sids.add(entry["sid"])
@@ -4112,12 +4125,14 @@ async def _digest_eligible(ctx, s: dict, pool: dict, shows_map: dict) -> set[str
             k = core_key(normalize(entry["title"]))
             if k:
                 preadd_keys.add(k)
+    if scheduled is None:
+        from digest_v18 import popularity_map
+        scheduled = await popularity_map(ctx)
     out: set[str] = set()
     for sid in pool:
         doc = shows_map.get(sid) or {}
         title = str(doc.get("title") or sid)
-        eff = _parsed_show_year(title, doc.get("year"))
-        if sid in manual_sids or core_key(normalize(title)) in preadd_keys or (eff is not None and eff >= 2026):
+        if sid in manual_sids or core_key(normalize(title)) in preadd_keys or sid in scheduled:
             out.add(sid)
     return out
 
@@ -4126,24 +4141,32 @@ async def build_digest_draft(ctx, since: float, until: float, mode: str = "new",
     cat = ctx.series_catalog
     s = await ctx.settings()
     cap = digest_cap(s)
+    from digest_v18 import popularity_map, saved_selection, scheduled_slots
+    from release_schedule import rank_sids
     base = [str(x) for x in (base_sids or [])]
+    included,excluded=await saved_selection(ctx,since) if mode=="new" else ([],[])
+    base=list(dict.fromkeys(base+included))
+    scores=await popularity_map(ctx)
     pool = await cat.digest_pool(since, until)
     ids = sorted(set(pool) | set(base))
     shows_map: dict[str, dict] = {}
     for i in range(0, len(ids), 500):
         async for d in cat.shows.find({"_id": {"$in": ids[i:i + 500]}}, {"title": 1, "year": 1, "key": 1}):
             shows_map[str(d["_id"])] = d
-    eligible = await _digest_eligible(ctx, s, pool, shows_map)
+    slots=await scheduled_slots(ctx,scores,until)
+    manual=await _digest_eligible(ctx,s,pool,shows_map,scheduled={})
+    eligible=manual | (set(pool) & set(slots))
     entries: dict[str, dict] = {}
     for sid in sorted(eligible | set(base), key=lambda x: -pool.get(x, {}).get("newest", 0)):
-        e = await build_digest_entry(ctx, sid, shows_map.get(sid), since, until)
+        e = await build_digest_entry(ctx, sid, shows_map.get(sid), since, until,slots.get(sid),allow_legacy=sid in manual or sid in base)
         if e:
+            e["popularity"]=scores.get(sid,0)
             entries[sid] = e
-    newest_first = sorted(entries, key=lambda x: (-float(entries[x]["newest_ts"]), str(entries[x]["title"]).lower(), x))
-    if mode == "edit":
-        order = [x for x in newest_first if x not in base] + [x for x in base if x in entries]
-    else:
-        order = newest_first
+    ranked = rank_sids(entries,entries)
+    allowed=[x for x in ranked if x not in excluded]
+    pinned=[x for x in allowed if x in included]
+    order=rank_sids(entries,(pinned+[x for x in allowed if x not in pinned])[:cap])
+    dropped=[x for x in ranked if x not in order]
     others = []
     for sid, info in sorted(pool.items(), key=lambda kv: -kv[1]["newest"]):
         if sid in entries or sid in eligible:
@@ -4153,7 +4176,7 @@ async def build_digest_draft(ctx, since: float, until: float, mode: str = "new",
         if len(others) >= 300:
             break
     return {"mode": mode, "since": float(since), "until": float(until), "cap": cap, "order": order[:cap],
-            "dropped": order[cap:], "entries": entries, "others": others, "sel": 0, "shows_map": {k: {"title": v.get("title"), "year": v.get("year")} for k, v in shows_map.items() if k in {o["sid"] for o in others}}}
+            "dropped": dropped, "entries": entries, "others": others, "sel": 0, "manual_included":included, "manual_excluded":excluded, "shows_map": {k: {"title": v.get("title"), "year": v.get("year")} for k, v in shows_map.items() if k in {o["sid"] for o in others}}}
 
 
 def format_digest_post(entries: list[dict], bot_username: str, footer: str, group_link: str = "") -> str:
@@ -4198,6 +4221,7 @@ def digest_preview_screen(draft: dict, s: dict) -> tuple[str, list]:
     lines = [f"<b>{'✏️ Edit posted digest' if edit else '📝 Digest preview'}</b> · {len(order)}/{draft['cap']} shows", ""]
     window = f"Window: {_lagos_str(draft['since'])} → now ({_lagos_str(draft['until'])} Lagos)"
     lines.append(window)
+    lines.append("Popularity-ranked · auto-publish at 1 PM Lagos if not already sent.")
     if edit:
         lines.append("New shows are marked 🆕. Updating the post moves the cutoff to now: anything indexed after it goes in the next digest.")
     lines.append("")
@@ -4224,7 +4248,7 @@ def digest_preview_screen(draft: dict, s: dict) -> tuple[str, list]:
     for i in range(0, len(nums), 5):
         rows.append(nums[i:i + 5])
     if order:
-        rows.append([Btn("⏫ Top", "sdg:top"), Btn("🔼 Up", "sdg:up"), Btn("🔽 Down", "sdg:down"), Btn("❌ Drop", "sdg:drop")])
+        rows.append([Btn("❌ Drop", "sdg:drop")])
     bench_n = len(draft.get("dropped") or ()) + len(draft.get("others") or ())
     rows.append([Btn(f"➕ Add / swap in ({bench_n})", "sdg:bench:0"), Btn("♻️ Refresh", "sdg:refresh")])
     rows.append([Btn("✅ Update the post" if edit else "✅ Send to channel", "sdg:send")])
@@ -4269,7 +4293,14 @@ async def _digest_bot_username(ctx, client) -> str:
     return getattr(ctx, "bot_username", "") or (getattr(getattr(client, "me", None), "username", None) or "")
 
 
-async def digest_publish(ctx, client, draft: dict) -> tuple[bool, str]:
+async def digest_publish(ctx, client, draft: dict, now=None) -> tuple[bool, str]:
+    from digest_v18 import publish
+    from release_schedule import rank_sids
+    draft=dict(draft,order=rank_sids(draft["entries"],draft["order"]))
+    return await publish(ctx,client,draft,_digest_send,now)
+
+
+async def _digest_send(ctx, client, draft: dict) -> tuple[bool, str]:
     """Send (new digest) or update (edit of the last post). The cutoff moves to the draft's `until` either way, so
     anything indexed after it belongs to the NEXT digest."""
     s = await ctx.settings()
@@ -4307,8 +4338,9 @@ async def digest_publish(ctx, client, draft: dict) -> tuple[bool, str]:
                         "since": draft["since"], "until": draft["until"], "sids": order, "sent_at": time.time()}
     except Exception as e:
         return False, f"Telegram refused it: {str(e)[:160]}"
-    await ctx.set_setting("series_digest_post", new_post)
-    await ctx.set_setting("series_digest_last_cutoff", draft["until"])
+    # Persist receipt and cutoff together, including across the external publisher.
+    await ctx.store.db.settings.update_one({"_id":"main"},{"$set":{"series_digest_post":new_post,"series_digest_last_cutoff":draft["until"]}},upsert=True)
+    ctx._settings=None
     return True, f"{len(order)} show{'s' if len(order) != 1 else ''}"
 
 
@@ -4430,14 +4462,14 @@ async def digest_panel_cb(ctx, client, cb, show, parts: list[str]) -> None:
         i = d.get("sel", 0)
         if not order or i >= len(order):
             await cb.answer(); return
-        if act == "top" and i > 0:
-            order.insert(0, order.pop(i)); d["sel"] = 0
-        elif act == "up" and i > 0:
-            order[i - 1], order[i] = order[i], order[i - 1]; d["sel"] = i - 1
-        elif act == "down" and i < len(order) - 1:
-            order[i + 1], order[i] = order[i], order[i + 1]; d["sel"] = i + 1
-        elif act == "drop":
-            d.setdefault("dropped", []).insert(0, order.pop(i)); d["sel"] = max(0, min(i, len(order) - 1))
+        if act != "drop":
+            await cb.answer("Digest order follows TMDB popularity."); return
+        sid=order.pop(i)
+        d.setdefault("dropped", []).insert(0,sid); d["sel"]=max(0,min(i,len(order)-1))
+        d["manual_included"]=[x for x in d.get("manual_included",[]) if x!=sid]
+        d["manual_excluded"]=list(dict.fromkeys(d.get("manual_excluded",[])+[sid]))
+        from digest_v18 import remember_selection
+        await remember_selection(ctx,d)
         await render_preview(); return
     if act == "bench":
         page = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
@@ -4453,15 +4485,26 @@ async def digest_panel_cb(ctx, client, cb, show, parts: list[str]) -> None:
             e = await build_digest_entry(ctx, sid, meta, d["since"], d["until"])
             if e is None:
                 await cb.answer("That show only has older-season back-fill in this window, so it has no newest episode to list.", show_alert=True); return
+            from digest_v18 import popularity_map
+            e["popularity"]=(await popularity_map(ctx)).get(sid,0)
             d["entries"][sid] = e
         if sid in d.get("dropped", []):
             d["dropped"].remove(sid)
         d["others"] = [o for o in d.get("others", []) if o["sid"] != sid]
         if len(order) >= d["cap"] and order:
             i = min(d.get("sel", 0), len(order) - 1)
-            d.setdefault("dropped", []).insert(0, order[i]); order[i] = sid; d["sel"] = i
+            removed=order[i]
+            d.setdefault("dropped", []).insert(0, removed); order[i] = sid
+            d["manual_excluded"]=list(dict.fromkeys(d.get("manual_excluded",[])+[removed]))
+            d["manual_included"]=[x for x in d.get("manual_included",[]) if x!=removed]
         else:
-            order.insert(0, sid); d["sel"] = 0
+            order.insert(0, sid)
+        d["manual_included"]=list(dict.fromkeys(d.get("manual_included",[])+[sid]))
+        d["manual_excluded"]=[x for x in d.get("manual_excluded",[]) if x!=sid]
+        from release_schedule import rank_sids
+        from digest_v18 import remember_selection
+        d["order"]=rank_sids(d["entries"],order);d["sel"]=d["order"].index(sid)
+        await remember_selection(ctx,d)
         await render_preview("Added."); return
     if act == "send":
         ok, info = await digest_publish(ctx, client, d)
@@ -4511,6 +4554,10 @@ async def series_digest_cb(ctx, client, cb, show, arg: str) -> None:
     uid = cb.from_user.id
     parts = arg.split(":")
     act = parts[0]
+    if act in ("deadline","schedule","missing","upcoming","calendar"):
+        from digest_v18 import control_action
+        await control_action(ctx,client,cb,show,act)
+        return
     if act in _DIGEST_ACTS:
         await digest_panel_cb(ctx, client, cb, show, parts)
         return

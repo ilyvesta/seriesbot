@@ -1,0 +1,45 @@
+name: Vesta v18 schedule identity and late-episode coverage
+on:
+  push:
+    branches: [v18]
+    paths: ['.github/workflows/v18-schedule-coverage.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: vesta-series-schedule
+  cancel-in-progress: false
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q . && python -m unittest discover -v -p 'test_*.py'
+  coverage-preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Verify additional schedule bindings against live catalogue
+        env:
+          TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+        run: python tools/v18_schedule_worker.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v18-schedule-coverage-summary
+          path: schedule-preview/summary.json
+          retention-days: 3
+          if-no-files-found: error

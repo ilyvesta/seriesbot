@@ -1,0 +1,40 @@
+name: Vesta v18 Digest regression and provider preview
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  runtime-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q . && python -m unittest discover -v -p 'test_*.py'
+  live-provider-preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Check live schedule discovery without writes or Telegram delivery
+        env:
+          TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
+        run: |
+          python - <<'PY'
+          import asyncio,json
+          from release_schedule import fetch_schedule
+          async def main():
+              data=await fetch_schedule()
+              shows=data["shows"]
+              assert shows and any(s["episodes"] for s in shows)
+              assert all(shows[i]["popularity"]>=shows[i+1]["popularity"] for i in range(len(shows)-1))
+              print("V18_PROVIDER_PREVIEW",json.dumps({"shows":len(shows),"episodes":sum(len(s["episodes"]) for s in shows),"requests":data["request_count"],"start":data["start"],"end":data["end"],"top":[{"title":s["title"],"popularity":s["popularity"],"episodes":len(s["episodes"])} for s in shows[:10]],"database_writes":0,"telegram_posts":0},ensure_ascii=False))
+          asyncio.run(main())
+          PY

@@ -1038,6 +1038,10 @@ def parse_series(raw: str, rules=None) -> SeriesParsed:
     are marked and must be corroborated by the catalogue at ingestion/repair."""
     from layouts175 import parse_layout, opaque
     raw=(raw or '').strip()
+    # Check the actual filename before any layout or caption can disguise it.
+    ext=raw.rsplit('.',1)[-1].casefold() if '.' in raw else ''
+    if ext in NON_INDEXABLE_EXTS and ext not in SUB_EXTS | {"idx"}:
+        return SeriesParsed(raw=raw,kind='none',ext=ext.upper(),hint='non_video_file')
     if opaque(raw):
         return SeriesParsed(raw=raw,kind='none',hint='insufficient_title_information')
     if re.match(r'(?i)^Weekly[ ._-]+Reliv[ ._-]+',raw):

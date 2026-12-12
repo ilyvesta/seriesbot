@@ -1,0 +1,66 @@
+name: Vesta v18 external schedule and catalogue reconciliation
+on:
+  push:
+    branches: [main, v18]
+    paths: ['.github/workflows/v18-external-schedule.yml']
+  workflow_dispatch:
+    inputs:
+      apply_cache:
+        description: 'Publish only the bounded schedule cache (no Telegram posts)'
+        type: boolean
+        default: false
+  schedule:
+    # Lagos 07:43 and 12:13. Scheduled runs require this file on the default branch.
+    - cron: '43 6 * * *'
+    - cron: '13 11 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: vesta-series-schedule
+  cancel-in-progress: false
+jobs:
+  runtime-regression:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q . && python -m unittest discover -v -p 'test_*.py'
+  external-schedule:
+    if: github.event_name != 'schedule' || vars.VESTA_SERIES_SCHEDULE_ENABLED != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Preview against live catalogue (read only)
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.apply_cache)
+        env:
+          TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+        run: python tools/v18_schedule_worker.py
+      - name: Refresh shared schedule cache only
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.apply_cache)
+        env:
+          TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI || secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI_2 || secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+        run: python tools/v18_schedule_worker.py --apply
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v18-schedule-reconciliation
+          path: schedule-preview/summary.json
+          retention-days: 3
+          if-no-files-found: error

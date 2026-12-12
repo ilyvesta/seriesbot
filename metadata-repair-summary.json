@@ -1,0 +1,602 @@
+{
+  "base_cards": 5003,
+  "added": 0,
+  "total": 5003,
+  "backdrops": 4975,
+  "targeted_tmdb_requests": 0,
+  "database_writes": 0,
+  "reconciliation": {
+    "completed_groups": 314,
+    "metadata_rekeyed": 117,
+    "metadata_records": 5003,
+    "backdrops": 4975,
+    "changes": [
+      {
+        "source": "7c6d42c4d39c",
+        "target": "02cbbe87f384",
+        "tmdb": 88516
+      },
+      {
+        "source": "c7c68c7ca0e3",
+        "target": "ab88840a5eda",
+        "tmdb": 239618
+      },
+      {
+        "source": "7830b06b1fd1",
+        "target": "b59cf88d8583",
+        "tmdb": 116450
+      },
+      {
+        "source": "811349aaad20",
+        "target": "f849230ff16f",
+        "tmdb": 88974
+      },
+      {
+        "source": "75db8365990b",
+        "target": "f532cba03ed9",
+        "tmdb": 42272
+      },
+      {
+        "source": "a417ba29ed87",
+        "target": "b5bc11e2c5d9",
+        "tmdb": 241259
+      },
+      {
+        "source": "ceb356956512",
+        "target": "0996c1dbbec2",
+        "tmdb": 138971
+      },
+      {
+        "source": "5bdba9adea68",
+        "target": "13fb8ab5045d",
+        "tmdb": 47665
+      },
+      {
+        "source": "34710cf3ae5b",
+        "target": "c6640d0e66da",
+        "tmdb": 84553
+      },
+      {
+        "source": "139f88ac6419",
+        "target": "1c2991bd7ddc",
+        "tmdb": 221486
+      },
+      {
+        "source": "7ab5dfcdbe61",
+        "target": "6cb98c603e5f",
+        "tmdb": 153657
+      },
+      {
+        "source": "aad474c29e78",
+        "target": "207041565936",
+        "tmdb": 129418
+      },
+      {
+        "source": "62935c35b36d",
+        "target": "7ee6c9073898",
+        "tmdb": 74728
+      },
+      {
+        "source": "f6ba2c60fe0a",
+        "target": "b1a953f96cda",
+        "tmdb": 247168
+      },
+      {
+        "source": "2f53aa702cc7",
+        "target": "195b27b0ffed",
+        "tmdb": 713
+      },
+      {
+        "source": "f91185434d93",
+        "target": "53b28b8c74e1",
+        "tmdb": 89642
+      },
+      {
+        "source": "0d48a37e78b2",
+        "target": "26f3cf55f49c",
+        "tmdb": 102272
+      },
+      {
+        "source": "495a1a06f4b4",
+        "target": "e6e5e64eedbb",
+        "tmdb": 203614
+      },
+      {
+        "source": "fc07b54ff6d0",
+        "target": "1dee6c22de65",
+        "tmdb": 76796
+      },
+      {
+        "source": "fe54a5cdcb73",
+        "target": "fe0f6a63eac2",
+        "tmdb": 223438
+      },
+      {
+        "source": "ef172e624f75",
+        "target": "91c1a52b908f",
+        "tmdb": 208939
+      },
+      {
+        "source": "f95a5c5b2994",
+        "target": "ad3808b0b016",
+        "tmdb": 330540
+      },
+      {
+        "source": "13777c43ef13",
+        "target": "b7e3df007608",
+        "tmdb": 129897
+      },
+      {
+        "source": "33ba373bbf0a",
+        "target": "e0c06c4f1fa3",
+        "tmdb": 225780
+      },
+      {
+        "source": "1cbab9c7e8e6",
+        "target": "0edf01193c21",
+        "tmdb": 245703
+      },
+      {
+        "source": "faca6eb13adc",
+        "target": "2c8175125cc7",
+        "tmdb": 122066
+      },
+      {
+        "source": "457c4a0c8a97",
+        "target": "41f108f51089",
+        "tmdb": 8624
+      },
+      {
+        "source": "3ef05825548a",
+        "target": "9a6f423cb5bc",
+        "tmdb": 62417
+      },
+      {
+        "source": "2b875ec04611",
+        "target": "52e25ff44c1a",
+        "tmdb": 119495
+      },
+      {
+        "source": "1e79d8c078ab",
+        "target": "a3f60f5aff2b",
+        "tmdb": 260592
+      },
+      {
+        "source": "f86a58f7bc0f",
+        "target": "daf2feddb4b9",
+        "tmdb": 229955
+      },
+      {
+        "source": "88cf0a96b951",
+        "target": "e7cb56f34ca7",
+        "tmdb": 286255
+      },
+      {
+        "source": "9ab50f27d420",
+        "target": "8d51803a5e61",
+        "tmdb": 221300
+      },
+      {
+        "source": "dabd9f329bf1",
+        "target": "1c94055b2d2e",
+        "tmdb": 278113
+      },
+      {
+        "source": "ffb8289f9caf",
+        "target": "3ffcfcb4a2fe",
+        "tmdb": 155846
+      },
+      {
+        "source": "ae3374361247",
+        "target": "f82153c21008",
+        "tmdb": 73550
+      },
+      {
+        "source": "c08206e59d7b",
+        "target": "f7094f1f8dcf",
+        "tmdb": 308963
+      },
+      {
+        "source": "155323143d87",
+        "target": "ceaa5638c5c2",
+        "tmdb": 257994
+      },
+      {
+        "source": "5c98f9a7bb17",
+        "target": "f7fff617abbf",
+        "tmdb": 69541
+      },
+      {
+        "source": "4567c053c3a3",
+        "target": "c09dac20c44c",
+        "tmdb": 92553
+      },
+      {
+        "source": "a1319392cfb7",
+        "target": "7804840e0c33",
+        "tmdb": 46746
+      },
+      {
+        "source": "cae6546a5102",
+        "target": "3c0b90be5a3f",
+        "tmdb": 95665
+      },
+      {
+        "source": "cdde2fed45be",
+        "target": "b36772ed0c78",
+        "tmdb": 227807
+      },
+      {
+        "source": "3590034a1f22",
+        "target": "8fe0530b8d8a",
+        "tmdb": 194636
+      },
+      {
+        "source": "34070b8506d7",
+        "target": "6bc0c948c4f8",
+        "tmdb": 258230
+      },
+      {
+        "source": "a7ee5c0bdaa5",
+        "target": "41595cac282b",
+        "tmdb": 60694
+      },
+      {
+        "source": "a62739eed663",
+        "target": "e429b2e42123",
+        "tmdb": 106158
+      },
+      {
+        "source": "8c7a78e6cf1b",
+        "target": "3de00894dbc1",
+        "tmdb": 106502
+      },
+      {
+        "source": "cfec9931310b",
+        "target": "849562b44b67",
+        "tmdb": 203740
+      },
+      {
+        "source": "e70a5317a27f",
+        "target": "0b7718958cc4",
+        "tmdb": 93716
+      },
+      {
+        "source": "c0505fd7d6c5",
+        "target": "fd86fb0ba5b6",
+        "tmdb": 243954
+      },
+      {
+        "source": "4c89056fb562",
+        "target": "fd341c528c21",
+        "tmdb": 12786
+      },
+      {
+        "source": "3e4d4dc6f104",
+        "target": "fafa9295a04e",
+        "tmdb": 203595
+      },
+      {
+        "source": "d86b5342352c",
+        "target": "a0ce2276a9f3",
+        "tmdb": 199001
+      },
+      {
+        "source": "35b83050fb06",
+        "target": "21a70a1d14fb",
+        "tmdb": 157950
+      },
+      {
+        "source": "b344cc4598e3",
+        "target": "66bdf820d697",
+        "tmdb": 890
+      },
+      {
+        "source": "dafee345af37",
+        "target": "1a7e77d82908",
+        "tmdb": 88408
+      },
+      {
+        "source": "629710a811ff",
+        "target": "d6831e1d9965",
+        "tmdb": 86941
+      },
+      {
+        "source": "fc5cf09a7350",
+        "target": "12b585393383",
+        "tmdb": 284725
+      },
+      {
+        "source": "28f85aaa59d2",
+        "target": "054dc6918a90",
+        "tmdb": 18053
+      },
+      {
+        "source": "6375754e424d",
+        "target": "3c8a7c7a291e",
+        "tmdb": 61617
+      },
+      {
+        "source": "84691cb7aa28",
+        "target": "0c996eb65952",
+        "tmdb": 85950
+      },
+      {
+        "source": "19d1bf617e4f",
+        "target": "442d4eace354",
+        "tmdb": 240993
+      },
+      {
+        "source": "c6eae51579bc",
+        "target": "924d4970f28b",
+        "tmdb": 95215
+      },
+      {
+        "source": "826822755c75",
+        "target": "106a9292ea92",
+        "tmdb": 155346
+      },
+      {
+        "source": "94310390c0b8",
+        "target": "c89ac07363f9",
+        "tmdb": 93786
+      },
+      {
+        "source": "940d30266e88",
+        "target": "d01748748ad7",
+        "tmdb": 92875
+      },
+      {
+        "source": "a5203cdec177",
+        "target": "d23b64252ab7",
+        "tmdb": 111188
+      },
+      {
+        "source": "24c0ac891bb1",
+        "target": "25a64e2fd0f9",
+        "tmdb": 114472
+      },
+      {
+        "source": "60a316299dfb",
+        "target": "fa0d92edca60",
+        "tmdb": 93454
+      },
+      {
+        "source": "9c5764dc5215",
+        "target": "120e5911e4ed",
+        "tmdb": 134373
+      },
+      {
+        "source": "9605cc1b0c8e",
+        "target": "674365f0c48b",
+        "tmdb": 70453
+      },
+      {
+        "source": "5d0a17ccf4ff",
+        "target": "dd7cbca28526",
+        "tmdb": 260471
+      },
+      {
+        "source": "d1a61da107a7",
+        "target": "5859b6c16416",
+        "tmdb": 102540
+      },
+      {
+        "source": "7c449d5153c8",
+        "target": "1693171e127f",
+        "tmdb": 312693
+      },
+      {
+        "source": "3e9a81ed3758",
+        "target": "cca5f9852b76",
+        "tmdb": 745
+      },
+      {
+        "source": "debd9ec0f907",
+        "target": "4983f17b3915",
+        "tmdb": 71412
+      },
+      {
+        "source": "f81f2ccb2e5c",
+        "target": "6e49a2186f6b",
+        "tmdb": 95041
+      },
+      {
+        "source": "273cdd4447a3",
+        "target": "2834ec739e42",
+        "tmdb": 94245
+      },
+      {
+        "source": "5947cad10989",
+        "target": "9b46ddf4296d",
+        "tmdb": 102904
+      },
+      {
+        "source": "fb3dd87b3384",
+        "target": "d64196cc3c91",
+        "tmdb": 204944
+      },
+      {
+        "source": "9888b1de2a5d",
+        "target": "2fc751b5158e",
+        "tmdb": 433
+      },
+      {
+        "source": "d9a77aaf92f2",
+        "target": "456eeee9bd79",
+        "tmdb": 208851
+      },
+      {
+        "source": "756621e6c565",
+        "target": "f1e4c291bc95",
+        "tmdb": 89852
+      },
+      {
+        "source": "c88ac444c37a",
+        "target": "5ea742355fab",
+        "tmdb": 92209
+      },
+      {
+        "source": "d8e212b2a5c2",
+        "target": "f47c3f586061",
+        "tmdb": 156988
+      },
+      {
+        "source": "28a8afc15d8c",
+        "target": "1b4ebaf09ef7",
+        "tmdb": 62505
+      },
+      {
+        "source": "133375685a55",
+        "target": "771889b90f59",
+        "tmdb": 95913
+      },
+      {
+        "source": "acba0b32352f",
+        "target": "c64cd1f3d852",
+        "tmdb": 81559
+      },
+      {
+        "source": "e1dfaf78cb0f",
+        "target": "d37be3bf959b",
+        "tmdb": 126167
+      },
+      {
+        "source": "528ec39c38eb",
+        "target": "af085aaaedf6",
+        "tmdb": 99121
+      },
+      {
+        "source": "d6e774b8de67",
+        "target": "afcc9e2faed8",
+        "tmdb": 57092
+      },
+      {
+        "source": "dd8904f60689",
+        "target": "351fa9792325",
+        "tmdb": 17450
+      },
+      {
+        "source": "97f732a0e9e3",
+        "target": "a1554a3e6665",
+        "tmdb": 85854
+      },
+      {
+        "source": "ae656b1a1272",
+        "target": "fd72aae30514",
+        "tmdb": 156946
+      },
+      {
+        "source": "4678e531662c",
+        "target": "2d1560c00870",
+        "tmdb": 245026
+      },
+      {
+        "source": "3082ec7f9cca",
+        "target": "a34eda189668",
+        "tmdb": 61697
+      },
+      {
+        "source": "a771da6c8129",
+        "target": "7d9e5bbfb3b7",
+        "tmdb": 136738
+      },
+      {
+        "source": "334cc79b1717",
+        "target": "89e15b59e562",
+        "tmdb": 237853
+      },
+      {
+        "source": "5f7c6c73dcf4",
+        "target": "5e4a13b32c48",
+        "tmdb": 125910
+      },
+      {
+        "source": "d535914f46f1",
+        "target": "b35ecd9d4c59",
+        "tmdb": 91545
+      },
+      {
+        "source": "a6ca35e71cd8",
+        "target": "8398ebdcbbb7",
+        "tmdb": 216082
+      },
+      {
+        "source": "35cdc8a80bbc",
+        "target": "b3b4bbfdebe2",
+        "tmdb": 82428
+      },
+      {
+        "source": "0de3c16b85b9",
+        "target": "7825c59268fa",
+        "tmdb": 1413
+      },
+      {
+        "source": "f09ed2788ac8",
+        "target": "a6bd3035a968",
+        "tmdb": 84503
+      },
+      {
+        "source": "2905d9c78531",
+        "target": "5afa669c15a3",
+        "tmdb": 134375
+      },
+      {
+        "source": "e5101d2182c2",
+        "target": "72929d71cfa5",
+        "tmdb": 302118
+      },
+      {
+        "source": "fe27ed69d05e",
+        "target": "ed327a2f9dcb",
+        "tmdb": 104157
+      },
+      {
+        "source": "fdbf542ca5bb",
+        "target": "29d1145a76d3",
+        "tmdb": 224372
+      },
+      {
+        "source": "9425acd4f59c",
+        "target": "ff20a9642e79",
+        "tmdb": 92749
+      },
+      {
+        "source": "40de50960961",
+        "target": "432faba7190f",
+        "tmdb": 273240
+      },
+      {
+        "source": "914cc8ffe311",
+        "target": "a26e77f78f43",
+        "tmdb": 76747
+      },
+      {
+        "source": "c265f61cf2e0",
+        "target": "48ea980c4976",
+        "tmdb": 118958
+      },
+      {
+        "source": "7b4e90c06d55",
+        "target": "c99872f6e0c7",
+        "tmdb": 79680
+      },
+      {
+        "source": "3f7d403e5b19",
+        "target": "b0a96c1de68c",
+        "tmdb": 86428
+      },
+      {
+        "source": "ef126d949c59",
+        "target": "368056d91e20",
+        "tmdb": 255570
+      },
+      {
+        "source": "6708d45c1301",
+        "target": "835237f602dd",
+        "tmdb": 91445
+      }
+    ],
+    "database_writes": 0
+  }
+}

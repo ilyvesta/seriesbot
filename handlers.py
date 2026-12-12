@@ -86,16 +86,22 @@ def reply_to(m, photo=None):
     return show
 
 
-def edit_of(msg, new_photo=None):
+def edit_of(msg, new_photo=None, *, keep_photo=False):
     """Edit a message in place (text or photo caption, or change media); bad markup falls back to plain text."""
     async def show(text, rows=None):
         explicit_card = hasattr(text, "poster")
         desired = getattr(text, "poster", new_photo)
         text = _preserve_group_badge(msg, text)
-        if explicit_card and len(text)>950:
+        if keep_photo and getattr(msg, "photo", None):
+            # A same-series navigation action must never replace the message.
+            # Truncate only the caption, including any supporter prefix; keep every button.
+            if len(text.encode("utf-16-le")) // 2 > 950:
+                plain = _plain(text).encode("utf-16-le")[:1800].decode("utf-16-le", errors="ignore")
+                text = htmllib.escape(plain)
+        elif explicit_card and len(text)>950:
             desired = None
         # A series card owns its image, never inherit an unrelated welcome/show poster.
-        if explicit_card and getattr(msg, "photo", None):
+        if explicit_card and getattr(msg, "photo", None) and not keep_photo:
             if desired and hasattr(msg, "edit_media"):
                 try:
                     from pyrogram.types import InputMediaPhoto
@@ -120,7 +126,7 @@ def edit_of(msg, new_photo=None):
             try:
                 if getattr(msg, "photo", None):
                     cur_photo = getattr(msg.photo, "file_id", None)
-                    if new_photo and new_photo != cur_photo and hasattr(msg, "edit_media"):
+                    if not keep_photo and new_photo and new_photo != cur_photo and hasattr(msg, "edit_media"):
                         try:
                             from pyrogram.types import InputMediaPhoto
                             return await msg.edit_media(InputMediaPhoto(new_photo, caption=body, parse_mode=mode), reply_markup=kb(rows))
@@ -431,7 +437,7 @@ def _supporter_show(show, name):
         combined = prefix + text
         if hasattr(text, "poster"):
             from series_metadata import SeriesCard
-            combined = SeriesCard(combined, text.poster)
+            combined = SeriesCard(combined, text.poster, getattr(text,"sid",None))
         return await show(combined, rows)
     wrapped.source_message=getattr(show,"source_message",None)
     return wrapped
@@ -686,9 +692,21 @@ async def deliver(ctx: Ctx, client, chat_id: int, rec: FileRec) -> bool:
         try:
             src = await client.get_messages(rec.ch, rec.mid)
             if not src or getattr(src, "empty", False) or not (getattr(src, "document", None) or getattr(src, "video", None) or getattr(src, "audio", None)):
-                await _drop(ctx, rec)
-                await client.send_message(chat_id, "That file is gone from the channel. Try another version.")
+                # Retain the index and try only a previously captured reusable ID.
+                log.warning("Source message missing; retained file index uid=%s", rec.uid)
+                if rec.tg_file_id:
+                    sent=await client.send_cached_media(chat_id,rec.tg_file_id,caption=cap,parse_mode=HTML,
+                        protect_content=bool(s.get("protect",False)),reply_markup=kb([[Btn("Report a problem", f"rep:{rec.uid}")]]))
+                    if sent:break
+                await client.send_message(chat_id, "This file is currently unavailable from its storage channel. Its record has been retained for recovery. Try another version.")
                 return False
+            from media_reference import remember
+            source_media=getattr(src,"document",None) or getattr(src,"video",None) or getattr(src,"audio",None)
+            if getattr(source_media,"file_unique_id",None)!=rec.uid:
+                log.warning("Source media identity changed; retained original record uid=%s",rec.uid)
+                if not False:await client.send_message(chat_id,"The storage reference no longer matches this file. Its record has been retained.")
+                return False
+            await remember(ctx.store,rec,src)
             try:
                 sent = await src.copy(chat_id, caption=cap, parse_mode=HTML, protect_content=bool(s.get("protect", False)),
                                       reply_markup=kb([[Btn("Report a problem", f"rep:{rec.uid}")]]))
@@ -730,7 +748,7 @@ async def deliver(ctx: Ctx, client, chat_id: int, rec: FileRec) -> bool:
     await ctx.store.bump_hit(rec.film)
     ctx.index.record_open(rec.film)
     ctx.stats.add("f")
-    if minutes and getattr(sent, "id", None):
+    if minutes and chat_id not in ctx.cfg.file_channels and getattr(sent, "id", None):
         await ctx.store.schedule_delete(chat_id, sent.id, time.time() + minutes * 60)
     return True
 
@@ -751,6 +769,7 @@ async def sweeper(ctx: Ctx, client, tick: int = 15) -> None:
         n += 1
         try:
             for chat, msg in ctx.due():
+                if chat in ctx.cfg.file_channels:continue
                 try:
                     await client.delete_messages(chat, msg)
                 except Exception:
@@ -758,6 +777,7 @@ async def sweeper(ctx: Ctx, client, tick: int = 15) -> None:
             if n % 2 == 0:
                 due = await ctx.store.due_deletes(time.time())
                 for _, chat, msg in due:
+                    if chat in ctx.cfg.file_channels:continue
                     try:
                         await client.delete_messages(chat, msg)
                     except Exception:
@@ -2058,6 +2078,8 @@ async def _admin_cb(ctx: Ctx, client, cb, head: str, arg: str) -> None:
             await ctx.set_setting("group_image_style" if group else "private_image_style",next_style(image_style(s,group)))
         elif arg == "react":
             await ctx.set_setting("group_reactions",not s.get("group_reactions",False))
+        elif arg == "privreact":
+            await ctx.set_setting("private_reactions",not s.get("private_reactions",False))
         elif arg == "dupes":
             await ctx.set_setting("hide_near_duplicates",not s.get("hide_near_duplicates",False))
         elif arg == "len":
@@ -2295,8 +2317,9 @@ async def index_messages(ctx: Ctx, msgs) -> IndexSummary:
             continue
         fid = film_id(normalize(p.title), p.year)
         films[fid] = (p.title, p.year)
+        from media_reference import media_id
         recs.append(FileRec(media.file_unique_id, fid, m.chat.id, m.id, size, p.resolution,
-                            p.source, p.languages, (fname or "")[:120], p.codec, p.group, p.tags, p.ext))
+                            p.source, p.languages, (fname or "")[:120], p.codec, p.group, p.tags, p.ext, tg_file_id=media_id(m,media.file_unique_id)))
     new, known, look = await ctx.store.add_files(recs, films)
     s.added, s.known, s.lookalike = len(new), known, len(look)
     for r, kept in look:
@@ -4768,9 +4791,6 @@ async def stats_job(ctx: Ctx, client, tick: int = 60) -> None:
             if getattr(ctx,"series_catalog",None) is not None:
                 await ctx.series_catalog.flush_activity()
             await maybe_send_summary(ctx, client)
-            if getattr(ctx, "series_catalog", None) is not None and getattr(ctx, "ready", False):
-                import series_handlers
-                await series_handlers.maybe_send_series_digest(ctx, client)
         except Exception:
             log.exception("stats job failed")
 

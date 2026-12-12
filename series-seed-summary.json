@@ -1,16 +1,21 @@
 {
-  "target": 2000,
-  "verified": 2000,
-  "unique_tmdb": 2000,
+  "target": 5000,
+  "original_retained": 2000,
+  "added": 3000,
+  "backdrops": 4972,
+  "original_backdrops_retained": 1995,
+  "verified": 5000,
+  "unique_tmdb": 5000,
   "sources": {
-    "trending": 400,
-    "historical": 600,
-    "popular": 800,
-    "local": 200
+    "trending": 320,
+    "historical": 1074,
+    "popular": 271,
+    "local": 1035,
+    "recent": 300
   },
-  "tmdb_requests": 6071,
+  "tmdb_requests": 10674,
   "errors": {},
-  "bytes": 1134879,
+  "bytes": 2813158,
   "complete": true,
   "database_writes": 0
 }
