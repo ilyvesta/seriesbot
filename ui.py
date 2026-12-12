@@ -349,6 +349,7 @@ def series_digest_settings_screen(s: dict) -> tuple[str, Rows]:
         "<b>Vesta · Series Digest Control Centre</b>",
         "",
         f"Update channel: {ch_line}",
+        f"Publishing: <b>{'enabled' if s.get('series_digest_enabled') else 'disabled'}</b>",
         f"Covered up to: <b>{escape(fmt(last_cut)) if last_cut else 'nothing yet'}</b> (Lagos)",
         f"Last post: <b>{escape(fmt(post.get('sent_at'))) if post.get('sent_at') else 'none yet'}</b>",
         f"Shows per digest: <b>{cap}</b> · Destination: {mode_line}",
@@ -358,11 +359,12 @@ def series_digest_settings_screen(s: dict) -> tuple[str, Rows]:
         f"Schedule and admin briefing: <b>{'on' if s.get('series_schedule_enabled',True) else 'off'}</b>",
         "",
         "Preview &amp; send before 1 PM, or let the deadline publish the popularity-ranked digest automatically. Drop or swap shows as needed. "
-        "Only each show's newest season and newest episodes are listed.",
+        "Scheduled episodes are included only when newly available; manual picks retain legacy rules.",
         "After posting, Edit last post adds new episodes; only indexed files count as available.",
     ]
     rows = [
         [Btn("📝 Preview & send digest", "sdg:prev")],
+        [Btn("Publishing: "+("on" if s.get("series_digest_enabled") else "off"),"sdg:tog")],
         [Btn("Missing releases", "sdg:missing"), Btn("Expected / upcoming", "sdg:upcoming")],
         [Btn("Weekly calendar", "sdg:calendar"), Btn("Schedule on/off", "sdg:schedule")],
         [Btn("1 PM auto-send on/off", "sdg:deadline")],
