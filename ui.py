@@ -298,7 +298,7 @@ def settings_screen(s: dict, info: dict | None = None) -> tuple[str, Rows]:
              f"Protect content: {'on' if s['protect'] else 'off'}  (no forwarding)", "",
              "<b>Shows</b>",
              f"Curated Discover lists: {len(curated)} list(s) · {curated_shows} show(s)  ·  /curated",
-             f"Daily updates (10:10 AM Lagos): {d_on}  ·  channel: {escape(str(d_ch))}  ·  manual shows: {len(d_shows)}  ·  /seriesdigest", "",
+             f"Daily updates (1 PM Lagos): {d_on}  ·  channel: {escape(str(d_ch))}  ·  manual shows: {len(d_shows)}  ·  /seriesdigest", "",
              "<b>Groups and joining</b>",
              f"Answer in groups: {'on' if s.get('groups', True) else 'off'}  ·  /groupsettings",
              f"Force-join: {f'{len(fs)} channel(s)' if fs else 'off'}  ·  /forcesub list",
@@ -346,21 +346,26 @@ def series_digest_settings_screen(s: dict) -> tuple[str, Rows]:
     mode_line = (f"<b>One-tap copy → Group</b> (<a href=\"{escape(glink, quote=True)}\">link</a>)"
                  if glink else "<b>Bot DM deep links</b>")
     lines = [
-        "<b>Series Digest</b> · you approve every post",
+        "<b>Vesta · Series Digest Control Centre</b>",
         "",
         f"Update channel: {ch_line}",
         f"Covered up to: <b>{escape(fmt(last_cut)) if last_cut else 'nothing yet'}</b> (Lagos)",
         f"Last post: <b>{escape(fmt(post.get('sent_at'))) if post.get('sent_at') else 'none yet'}</b>",
         f"Shows per digest: <b>{cap}</b> · Destination: {mode_line}",
         f"Footer: <b>{escape(footer) if footer.strip() else 'none'}</b>",
-        f"Digest Shows (always eligible): <b>{len(manual_shows)}</b> · also auto-eligible: release year <b>2026+</b>",
+        f"Tracked shows: <b>{len(manual_shows)}</b> · TMDB airing discovery",
+        f"Automatic deadline: <b>{'1 PM Lagos' if s.get('series_digest_deadline',True) else 'off'}</b>",
+        f"Schedule and admin briefing: <b>{'on' if s.get('series_schedule_enabled',True) else 'off'}</b>",
         "",
-        "Nothing is posted automatically. <b>Preview &amp; send</b> shows what would go out, lets you reorder, drop or swap shows, then posts it. "
+        "Preview &amp; send before 1 PM, or let the deadline publish the popularity-ranked digest automatically. Drop or swap shows as needed. "
         "Only each show's newest season and newest episodes are listed.",
-        "After posting, <b>Edit last post</b> adds shows indexed since and re-orders it; whatever is indexed after the edit goes in the next digest.",
+        "After posting, Edit last post adds new episodes; only indexed files count as available.",
     ]
     rows = [
         [Btn("📝 Preview & send digest", "sdg:prev")],
+        [Btn("Missing releases", "sdg:missing"), Btn("Expected / upcoming", "sdg:upcoming")],
+        [Btn("Weekly calendar", "sdg:calendar"), Btn("Schedule on/off", "sdg:schedule")],
+        [Btn("1 PM auto-send on/off", "sdg:deadline")],
     ]
     if post.get("message_id"):
         rows.append([Btn("✏️ Edit last post", "sdg:edit")])
