@@ -58,6 +58,7 @@ class ExternalContext:
     async def set_setting(self,key,value):await self.store.set_setting(key,value)
 
 async def main(apply=False):
+    if apply:raise RuntimeError("External publication is disabled; only the live bot may publish.")
     store=MongoStore(os.environ["SERIES_MONGO_URI"],os.getenv("SERIES_DB") or "seriesbot")
     first=store.db
     second=AsyncMongoClient(os.environ["SERIES_MONGO_URI_2"],serverSelectionTimeoutMS=15000,socketTimeoutMS=60000)
