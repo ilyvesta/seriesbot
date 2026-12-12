@@ -170,11 +170,13 @@ class SeriesFile:
     part: int | None = None        # file part of one episode (Turkish "5 Parça"); the episode itself is unchanged
     adopted: bool = False          # placed by an administrator (/adopt): reparse must never rewrite it
     manual_title: bool = False     # show title was manually corrected (/renameshow / /locktitle): identity survives reparse
+    tg_file_id: str | None = None   # reusable ID; absent on legacy records
 
     def as_doc(self) -> dict:
         d = asdict(self)
         d["_id"] = d.pop("uid")
         d["dupe_key"] = duplicate_key(self)
+        if not self.tg_file_id:d.pop("tg_file_id",None)
         d["episodes"] = list(self.episodes); d["languages"] = list(self.languages); d["tags"] = list(self.tags)
         return d
 
@@ -186,7 +188,7 @@ class SeriesFile:
                    d.get("name", ""), d.get("resolution"), d.get("source"), d.get("codec"),
                    tuple(d.get("languages", ())), d.get("group"), tuple(d.get("tags", ())), d.get("ext"), d.get("caption", ""), int(d.get("indexed_at", 0) or 0), bool(d.get("special", False)), d.get("special_label", ""),
                    (int(d["part"]) if d.get("part") else None), bool(d.get("adopted", False)),
-                   bool(d.get("manual_title", False)))
+                   bool(d.get("manual_title", False)), d.get("tg_file_id"))
 
 
 def _strip_custom_promos(value: str, promos=()) -> str:
@@ -311,11 +313,12 @@ def from_message(m, promos=(), aliases=None, rules=None, parsed_override=None) -
                 manual_flag = bool(alias[3]) if len(alias) > 3 else False
         else:
             sid=str(alias)
+    from media_reference import media_id
     return SeriesFile(str(uid), sid, parsed.show, parsed.year, parsed.kind, parsed.season, parsed.episodes,
                       parsed.absolute, parsed.ep_title, int(m.chat.id), int(m.id), int(getattr(media, "file_size", 0) or 0),
                       name[:500], parsed.resolution, parsed.source, parsed.codec, tuple(parsed.languages), parsed.group,
                       tuple(parsed.tags), ext, caption[:1000], time.time_ns(), parsed.special, parsed.special_label,
-                      parsed.part, False, manual_flag)
+                      parsed.part, False, manual_flag, media_id(m,str(uid)))
 
 async def from_message_catalogue(cat, m, promos=(), rules=None):
     """Context-aware entry point for all actual ingestion paths."""
@@ -376,10 +379,11 @@ def adopted_record(m, title, year, season, episode, aliases=None, promos=(), leg
     alias = (aliases or {}).get(sid)
     if alias and isinstance(alias, (tuple, list)) and alias_title_is_safe(str(alias[1] or title), promos):
         sid = str(alias[0]); parsed = replace(parsed, show=str(alias[1] or title), year=alias[2] if len(alias) > 2 else year)
+    from media_reference import media_id
     return SeriesFile(str(uid), sid, parsed.show, parsed.year, "episode", parsed.season, parsed.episodes, parsed.absolute, "",
                       int(m.chat.id), int(m.id), int(getattr(media, "file_size", 0) or 0), name[:500], parsed.resolution,
                       parsed.source, parsed.codec, tuple(parsed.languages), parsed.group, tuple(parsed.tags), ext,
-                      caption[:1000], time.time_ns(), False, "", None, True)
+                      caption[:1000], time.time_ns(), False, "", None, True, False, media_id(m,str(uid)))
 
 
 def _catalogue_mutation(fn):
@@ -515,6 +519,8 @@ class MongoSeriesCatalog:
         unique={r.uid:r for r in records}
         # Both identity and look-alike queries use the existing federated collection.
         known={d["_id"] async for d in self.files.find({"_id":{"$in":list(unique)}},{"_id":1})}
+        updates=[UpdateOne({"_id":uid},{"$set":{"tg_file_id":r.tg_file_id}}) for uid,r in unique.items() if uid in known and r.tg_file_id]
+        if updates:await self.files.bulk_write(updates,ordered=False)
         fresh=[]; skipped_dupes=[]; dupes=0; seen_keys=set()
         candidates=[r for uid,r in unique.items() if uid not in known]
         candidates.sort(key=lambda r:(int(r.indexed_at or 0),int(r.message_id),str(r.uid)))
@@ -1013,6 +1019,9 @@ class MongoSeriesCatalog:
     async def save_progress(self,uid,sid,season,episode,resolution=None):
         await self.progress.update_one({"uid":int(uid),"sid":str(sid)},{"$set":{"season":int(season),"episode":int(episode),"resolution":resolution,"updated":time.time()}},upsert=True)
     @_catalogue_mutation
+    async def remember_media_id(self,uid,file_id):
+        if file_id:await self.files.update_one({"_id":uid},{"$set":{"tg_file_id":file_id}})
+
     async def remove_file(self,uid):
         d=await self.files.find_one_and_delete({"_id":uid})
         if not d: return None
