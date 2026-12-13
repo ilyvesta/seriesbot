@@ -2352,9 +2352,11 @@ async def on_channel_file(ctx: Ctx, client, m) -> None:
         media=getattr(m,"document",None) or getattr(m,"video",None) or getattr(m,"audio",None)
         if not media: return
         kind="document" if getattr(m,"document",None) else "video" if getattr(m,"video",None) else "audio"
+        from media_reference import media_id
         payload={"chat_id":int(m.chat.id),"message_id":int(m.id),"caption":getattr(m,"caption","") or "",
                  "media_kind":kind,"file_name":getattr(media,"file_name",None),
-                 "file_unique_id":getattr(media,"file_unique_id",None),"file_size":int(getattr(media,"file_size",0) or 0)}
+                 "file_unique_id":getattr(media,"file_unique_id",None),"file_size":int(getattr(media,"file_size",0) or 0),
+                 "file_id":media_id(m,getattr(media,"file_unique_id",None))}
         _note_autoindex(ctx,int(m.chat.id),int(m.id))
         ctx.index_queue.put_nowait(("raw",payload))
     except asyncio.QueueFull:
@@ -2429,7 +2431,7 @@ async def _process_index_batch(ctx: Ctx, client, batch, *, announce: bool):
         if kind != "raw":
             log.warning("discarding unsupported legacy index queue item kind=%s",kind)
             continue
-        media = SimpleNamespace(file_name=payload.get("file_name"),file_unique_id=payload.get("file_unique_id"),file_size=payload.get("file_size",0))
+        media = SimpleNamespace(file_name=payload.get("file_name"),file_unique_id=payload.get("file_unique_id"),file_size=payload.get("file_size",0),file_id=payload.get("file_id"))
         msg = SimpleNamespace(chat=SimpleNamespace(id=payload["chat_id"]),id=payload["message_id"],caption=payload.get("caption",""),
             document=media if payload.get("media_kind")=="document" else None,
             video=media if payload.get("media_kind")=="video" else None,
@@ -2553,9 +2555,11 @@ def _payload_of(m) -> dict | None:
     if not media:
         return None
     kind = "document" if getattr(m, "document", None) else "video" if getattr(m, "video", None) else "audio"
+    from media_reference import media_id
     return {"chat_id": int(m.chat.id), "message_id": int(m.id), "caption": getattr(m, "caption", "") or "",
             "media_kind": kind, "file_name": getattr(media, "file_name", None),
-            "file_unique_id": getattr(media, "file_unique_id", None), "file_size": int(getattr(media, "file_size", 0) or 0)}
+            "file_unique_id": getattr(media, "file_unique_id", None), "file_size": int(getattr(media, "file_size", 0) or 0),
+            "file_id":media_id(m,getattr(media,"file_unique_id",None))}
 
 
 async def catchup_channel(ctx: Ctx, client, ch: int, lo: int, hi: int | None = None, max_ids: int = 3000) -> dict:
