@@ -42,7 +42,7 @@ def _spawn(coro) -> None:
 
 HTML = ParseMode.HTML
 GROUPS = (ChatType.GROUP, ChatType.SUPERGROUP)
-ADMIN_CMDS = ["metadata", "perf", "lockstatus", "lockrecover", "indexretry", "anime", "setseries", "setseriesgroup", "setfilmbot", "setseriespicks", "curated", "groupsettings", "donorsettings", "delreq", "setsummary", "seriesdigest", "setseriesupdatechannel", "digestshows", "purgeseries", "stats", "forcesub", "settings", "index", "indexstop", "requests", "misses", "alias", "ban",
+ADMIN_CMDS = ["mediaaudit", "metadata", "perf", "lockstatus", "lockrecover", "indexretry", "anime", "setseries", "setseriesgroup", "setfilmbot", "setseriespicks", "curated", "groupsettings", "donorsettings", "delreq", "setsummary", "seriesdigest", "setseriesupdatechannel", "digestshows", "purgeseries", "stats", "forcesub", "settings", "index", "indexstop", "requests", "misses", "alias", "ban",
               "unban", "dedupe", "skipped", "picks", "customize", "setwelcome", "setabout", "sethelp", "setimage",
               "clearimage", "setlinks", "clearlinks", "setfooter", "setpicks", "preview", "reparse", "reparsefind", "mergeshows", "dedupeseries", "dedupewhy", "rebuildshows", "seriesaudit", "catalogueaudit", "episodepreview", "aliascheck", "aliasremove", "shortshows", "allowshort", "identities", "repair", "showinfo", "renameshow", "locktitle", "parserrules", "linkmovie", "mergeshow", "addpromo", "delpromo", "promos", "stopreparse", "stopmergeshows",
               "donor", "setdonate", "setcontact", "audioline", "catchup", "adopt", "images", "survey", "audit", "series_skipped", "skipsearch", "skipinfo", "reclassify", "filmreview", "skippedexport", "fixpromoshows", "fixtitles", "dbsize", "skipruns", "skipclear", "dbswitch", "singleshows", "wwemerge", "autoruns"]
@@ -2352,9 +2352,11 @@ async def on_channel_file(ctx: Ctx, client, m) -> None:
         media=getattr(m,"document",None) or getattr(m,"video",None) or getattr(m,"audio",None)
         if not media: return
         kind="document" if getattr(m,"document",None) else "video" if getattr(m,"video",None) else "audio"
+        from media_reference import media_id
         payload={"chat_id":int(m.chat.id),"message_id":int(m.id),"caption":getattr(m,"caption","") or "",
                  "media_kind":kind,"file_name":getattr(media,"file_name",None),
-                 "file_unique_id":getattr(media,"file_unique_id",None),"file_size":int(getattr(media,"file_size",0) or 0)}
+                 "file_unique_id":getattr(media,"file_unique_id",None),"file_size":int(getattr(media,"file_size",0) or 0),
+                 "file_id":media_id(m,getattr(media,"file_unique_id",None))}
         _note_autoindex(ctx,int(m.chat.id),int(m.id))
         ctx.index_queue.put_nowait(("raw",payload))
     except asyncio.QueueFull:
@@ -2429,7 +2431,7 @@ async def _process_index_batch(ctx: Ctx, client, batch, *, announce: bool):
         if kind != "raw":
             log.warning("discarding unsupported legacy index queue item kind=%s",kind)
             continue
-        media = SimpleNamespace(file_name=payload.get("file_name"),file_unique_id=payload.get("file_unique_id"),file_size=payload.get("file_size",0))
+        media = SimpleNamespace(file_name=payload.get("file_name"),file_unique_id=payload.get("file_unique_id"),file_size=payload.get("file_size",0),file_id=payload.get("file_id"))
         msg = SimpleNamespace(chat=SimpleNamespace(id=payload["chat_id"]),id=payload["message_id"],caption=payload.get("caption",""),
             document=media if payload.get("media_kind")=="document" else None,
             video=media if payload.get("media_kind")=="video" else None,
@@ -2553,9 +2555,11 @@ def _payload_of(m) -> dict | None:
     if not media:
         return None
     kind = "document" if getattr(m, "document", None) else "video" if getattr(m, "video", None) else "audio"
+    from media_reference import media_id
     return {"chat_id": int(m.chat.id), "message_id": int(m.id), "caption": getattr(m, "caption", "") or "",
             "media_kind": kind, "file_name": getattr(media, "file_name", None),
-            "file_unique_id": getattr(media, "file_unique_id", None), "file_size": int(getattr(media, "file_size", 0) or 0)}
+            "file_unique_id": getattr(media, "file_unique_id", None), "file_size": int(getattr(media, "file_size", 0) or 0),
+            "file_id":media_id(m,getattr(media,"file_unique_id",None))}
 
 
 async def catchup_channel(ctx: Ctx, client, ch: int, lo: int, hi: int | None = None, max_ids: int = 3000) -> dict:
@@ -3132,6 +3136,11 @@ async def on_admin_cmd(ctx: Ctx, client, m) -> None:
     cmd, args = m.command[0].lower(), m.command[1:]
     uid = m.from_user.id
     say = lambda t, rows=None: m.reply_text(t, parse_mode=HTML, reply_markup=kb(rows))   # noqa: E731
+    if cmd == "mediaaudit":
+        from media_audit import command
+        await command(ctx,client,args,say)
+        return
+
 
     if cmd == "perf":
         cat=getattr(ctx,"series_catalog",None)
