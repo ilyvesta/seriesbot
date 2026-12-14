@@ -1,7 +1,7 @@
 name: Media recovery v2 verified release gate
 on:
   push:
-    branches: [main, media-recovery-v2, media-audit-quota-request-fix]
+    branches: [main, media-recovery-v2, media-audit-quota-request-fix, database-compaction]
     paths: ['.github/workflows/media-recovery-v2.yml']
   workflow_dispatch:
 permissions:
