@@ -41,11 +41,16 @@ async def write_lock(ctx,cat):
         async with ctx.catalogue_lock:yield
 
 async def check_capacity(cols):
-    for col in cols:
+    available=[]
+    for i,col in enumerate(cols):
         stats=await col.database.command("dbStats")
         mb=(stats.get("dataSize",0)+stats.get("indexSize",0))/1e6
-        if mb>=MAX_DB_MB:
-            raise RuntimeError("Database is near its storage quota; backfill paused to protect normal indexing.")
+        if mb<MAX_DB_MB:available.append(i)
+        else:log.warning("Media audit cluster %s paused: %.2f MB logical data plus indexes",i+1,mb)
+    return available
+
+def checkpoint_key(ch,i):
+    return f"media_cp_{ch}_part{i+1}"
 
 async def fetch(client,ch,ids,ctx):
     from pyrogram.errors import FloodWait
@@ -78,16 +83,17 @@ async def report_status(ctx,say):
            "Not checked: {:,}".format(max(0,counts["unverified"])),
            "Observations are not a guarantee of present delivery."]
     for ch in sorted(ctx.cfg.file_channels):
-        pos=settings.get(f"media_cp_{ch}")
-        if pos:lines.append(f"{ch}: next message {pos:,}")
+        for i in range(len(cols)):
+            pos=settings.get(checkpoint_key(ch,i))
+            if pos:lines.append(f"{ch}, cluster {i+1}: next message {pos:,}")
     await say("\n".join(lines))
 
-async def run(ctx,client,status,ch,start,end):
+async def run(ctx,client,status,ch,start,end,*,resume=False):
     from pymongo import UpdateOne
     cols,ck,mk,fk,cat=target(ctx)
     counts={"verified":0,"missing":0,"mismatch":0,"unknown":0,"saved":0}
     pos=start; blocks=0;last_report=0
-    key=f"media_cp_{ch}"
+    key=None
     try:
         # Check actual channel visibility before inferring anything from empty messages.
         chat=await client.get_chat(ch)
@@ -95,13 +101,22 @@ async def run(ctx,client,status,ch,start,end):
         member=await client.get_chat_member(ch,"me")
         role=getattr(member.status,"value",member.status)
         if role not in ("administrator","owner"):raise RuntimeError("Bot must be an administrator in the storage channel.")
-        await check_capacity(cols)
-        while pos<=end and not ctx.media_audit_stop:
+        available=await check_capacity(cols)
+        settings=await ctx.store.settings()
+        # Independent durable cursors: a quota-blocked part never advances.
+        positions={i:int(settings.get(checkpoint_key(ch,i)) or 1) if resume else start for i in range(len(cols))}
+        if not available:raise RuntimeError("All storage clusters are near quota.")
+        while available and not ctx.media_audit_stop:
+            active=[i for i in available if positions[i]<=end]
+            if not active:break
+            pos=min(positions[i] for i in active)
+            batch_parts=[i for i in active if positions[i]==pos]
             if getattr(ctx,"maintenance",None) or getattr(ctx,"index_job",None):
                 raise RuntimeError("Other catalogue maintenance is active; audit paused.")
             hi=min(pos+BLOCK-1,end)
             groups=[]
-            for col in cols:
+            for i in batch_parts:
+                col=cols[i]
                 rows=[r async for r in col.find({ck:ch,mk:{"$gte":pos,"$lte":hi}},
                       {"_id":1,ck:1,mk:1,fk:1,"tg_file_id":1,"source_state":1}).limit(2001)]
                 if len(rows)>2000:raise RuntimeError("Unexpected duplicate source density; audit paused.")
@@ -131,22 +146,24 @@ async def run(ctx,client,status,ch,start,end):
                     for fid in dirty:cat._invalidate_show(fid)
                 else:
                     for fid in dirty:ctx.variant_cache.invalidate(fid)
+            for i in batch_parts:
+                positions[i]=hi+1
+                await ctx.store.set_setting(checkpoint_key(ch,i),hi+1)
             pos=hi+1;blocks+=1
             if blocks%CHECKPOINT_BLOCKS==0:
-                await ctx.store.set_setting(key,pos)
-                await check_capacity(cols)
+                available=await check_capacity(cols)
             if time.monotonic()-last_report>=15:
                 last_report=time.monotonic()
                 try:await status.edit_text(f"Media audit {ch}: next {pos:,} of {end:,}\n"+", ".join(f"{k}: {v:,}" for k,v in counts.items()))
                 except Exception:pass
             await asyncio.sleep(0.6)
-        await ctx.store.set_setting(key,pos)
-        try:await status.edit_text(f"Media audit {'stopped' if pos<=end else 'complete'}; next message {pos:,}\n"+", ".join(f"{k}: {v:,}" for k,v in counts.items())+"\nNo files or identities deleted.")
+        pending=[i for i in positions if positions[i]<=end]
+        detail="; ".join(f"cluster {i+1}: next {positions[i]:,}" for i in positions)
+        try:await status.edit_text(f"Media audit {'paused/partial' if pending else 'complete'}; {detail}\n"+", ".join(f"{k}: {v:,}" for k,v in counts.items())+"\nNo files or identities deleted.")
         except Exception:pass
     except Exception as exc:
         log.exception("Media audit paused; last completed range retained")
         try:
-            await ctx.store.set_setting(key,pos)
             await status.edit_text(f"Media audit paused at message {pos:,}. Check bot logs and retry /mediaaudit {ch}. No files were deleted.")
         except Exception:pass
     finally:
@@ -175,7 +192,7 @@ async def command(ctx,client,args,say):
         if not maximum:
             await say("No indexed records reference this channel.");return
         settings=await ctx.store.settings()
-        start=int(args[1]) if len(args)>1 else int(settings.get(f"media_cp_{ch}") or 1)
+        start=int(args[1]) if len(args)>1 else min(int(settings.get(checkpoint_key(ch,i)) or 1) for i in range(len(cols)))
         end=min(maximum,int(args[2])) if len(args)>2 else maximum
         if start<1 or end<start:
             await say("No indexed message IDs in that range. Specify a start to repeat a completed audit.");return
@@ -183,4 +200,4 @@ async def command(ctx,client,args,say):
         await say("Usage: /mediaaudit CHANNEL [START [END]] (configured storage channel only)");return
     status=await say(f"Media audit: {ch}, messages {start:,} to {end:,}. No reparse or deletion.")
     ctx.media_audit_stop=False
-    ctx.media_audit_task=asyncio.create_task(run(ctx,client,status,ch,start,end))
+    ctx.media_audit_task=asyncio.create_task(run(ctx,client,status,ch,start,end,resume=len(args)==1))
