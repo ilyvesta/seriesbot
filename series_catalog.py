@@ -85,6 +85,35 @@ def duplicate_key(r: "SeriesFile") -> str | None:
     return hashlib.sha1(raw.encode()).hexdigest()
 
 
+# Compact on-disk representation; the matching algorithm still uses the original hex key.
+def stored_dupe_key(key):
+    return bytes.fromhex(key) if key else None
+
+def logical_dupe_key(key):
+    return bytes(key).hex() if isinstance(key, (bytes, bytearray)) else key
+
+# Only fields whose missing value is exactly equivalent to the serialized default.
+COMPACT_DEFAULTS = {"year":None, "absolute":False, "ep_title":"", "resolution":None,
+                    "source":None, "codec":None, "languages":[], "group":None, "tags":[],
+                    "caption":"", "special":False, "special_label":"", "part":None,
+                    "adopted":False, "manual_title":False}
+
+def redundant_field(name,value):
+    if name not in COMPACT_DEFAULTS:return False
+    default=COMPACT_DEFAULTS[name]
+    return type(value) is type(default) and value == default
+
+def compact_file_doc(doc):
+    return {k:v for k,v in doc.items() if not redundant_field(k,v) and not (k=="dupe_key" and v is None)}
+
+def file_update(rec):
+    """Clear obsolete optional metadata on a reparse, but never clear a saved media ID."""
+    doc=rec.as_doc()
+    doc.pop("_id",None)
+    unset={k:"" for k in COMPACT_DEFAULTS if k not in doc}
+    if "dupe_key" not in doc:unset["dupe_key"]=""
+    return {"$set":doc, **({"$unset":unset} if unset else {})}
+
 def duplicate_conflict(a, b) -> str | None:
     """Why two records must NOT be treated as the same file, or None when nothing contradicts it.
 
@@ -175,10 +204,10 @@ class SeriesFile:
     def as_doc(self) -> dict:
         d = asdict(self)
         d["_id"] = d.pop("uid")
-        d["dupe_key"] = duplicate_key(self)
+        d["dupe_key"] = stored_dupe_key(duplicate_key(self))
         if not self.tg_file_id:d.pop("tg_file_id",None)
         d["episodes"] = list(self.episodes); d["languages"] = list(self.languages); d["tags"] = list(self.tags)
-        return d
+        return compact_file_doc(d)
 
     @classmethod
     def from_doc(cls, d: dict) -> "SeriesFile":
@@ -527,8 +556,8 @@ class MongoSeriesCatalog:
         dkeys=list({dk for r in candidates if (dk:=duplicate_key(r))})
         existing_by_key={}
         if dkeys:
-            async for d in self.files.find({"dupe_key":{"$in":dkeys}},{"_id":1,"dupe_key":1,"sid":1,"kind":1,"season":1,"episodes":1,"size":1,"ext":1,"special":1,"special_label":1,"part":1,"resolution":1,"codec":1,"source":1,"languages":1,"tags":1,"name":1,"caption":1,"group":1,"ep_title":1}):
-                existing_by_key.setdefault(d["dupe_key"],[]).append(d)
+            async for d in self.files.find({"dupe_key":{"$in":dkeys+[stored_dupe_key(k) for k in dkeys]}},{"_id":1,"dupe_key":1,"sid":1,"kind":1,"season":1,"episodes":1,"size":1,"ext":1,"special":1,"special_label":1,"part":1,"resolution":1,"codec":1,"source":1,"languages":1,"tags":1,"name":1,"caption":1,"group":1,"ep_title":1}):
+                existing_by_key.setdefault(logical_dupe_key(d["dupe_key"]),[]).append(d)
         # Records stored before the duplicate key changed carry the OLD key, so a lookup by key alone would miss them.
         # Also find stored copies by what makes two files the same (show, season, episodes, size) and file them under
         # the CURRENT key; are_duplicate_candidates() then makes the real decision, exactly as for key matches.
@@ -590,8 +619,7 @@ class MongoSeriesCatalog:
         if fresh:
             ops=[]
             for r in fresh:
-                doc=r.as_doc(); doc.pop("_id",None)
-                ops.append(UpdateOne({"_id":r.uid},{"$set":doc},upsert=True))
+                ops.append(UpdateOne({"_id":r.uid},file_update(r),upsert=True))
             await self.files.bulk_write(ops,ordered=False)
             await self.skips.delete_many({"_id":{"$in":[f"{r.channel}:{r.message_id}" for r in fresh]}})
         per_show={}
@@ -1177,7 +1205,7 @@ class MongoSeriesCatalog:
             key_ops=[]
             for rec in records:
                 key=duplicate_key(rec)
-                if key: key_ops.append(UpdateOne({"_id":rec.uid},{"$set":{"dupe_key":key}}))
+                if key: key_ops.append(UpdateOne({"_id":rec.uid},{"$set":{"dupe_key":stored_dupe_key(key)}}))
                 else: key_ops.append(UpdateOne({"_id":rec.uid},{"$unset":{"dupe_key":""}}))
             if key_ops: await self.files.bulk_write(key_ops,ordered=False)
         for sid in removed:
@@ -1282,8 +1310,8 @@ class MongoSeriesCatalog:
             for d in docs:
                 scanned += 1
                 key = duplicate_key(SeriesFile.from_doc(d))
-                if key != d.get("dupe_key"):
-                    key_ops.append(UpdateOne({"_id": d["_id"]}, {"$set": {"dupe_key": key}} if key else {"$unset": {"dupe_key": ""}}))
+                if stored_dupe_key(key) != d.get("dupe_key"):
+                    key_ops.append(UpdateOne({"_id": d["_id"]}, {"$set": {"dupe_key": stored_dupe_key(key)}} if key else {"$unset": {"dupe_key": ""}}))
                 if key:
                     groups.setdefault(key, []).append(d)
             last = docs[-1]["_id"]
@@ -1454,8 +1482,7 @@ class MongoSeriesCatalog:
             lock = locks.get(old.get("sid"))
             if old.get("manual_title") or lock:
                 n = replace(n, sid=old["sid"], show=(lock or {}).get("title") or old.get("show"), year=(lock or old).get("year"), manual_title=True)
-            doc=n.as_doc(); doc.pop("_id",None)
-            ops.append(UpdateOne({"_id":n.uid},{"$set":doc}))
+            ops.append(UpdateOne({"_id":n.uid},file_update(n)))
             if n.sid:
                 touched.add(str(n.sid))
         if ops: await self.files.bulk_write(ops,ordered=False)
@@ -1666,7 +1693,7 @@ class MongoSeriesCatalog:
         async for records,_last in self.iter_file_batches(500,query={"_id":{"$in":ids}}):
             for rec in records:
                 key=duplicate_key(rec)
-                ops.append(UpdateOne({"_id":rec.uid},{"$set":{"dupe_key":key}} if key else {"$unset":{"dupe_key":""}}))
+                ops.append(UpdateOne({"_id":rec.uid},{"$set":{"dupe_key":stored_dupe_key(key)}} if key else {"$unset":{"dupe_key":""}}))
         if ops: await self.files.bulk_write(ops,ordered=False)
         await self.refresh_show_counts([x for x in old if x and x!=sid],dest=(sid,title,year))
         return int(getattr(r,"modified_count",0))
@@ -1694,8 +1721,7 @@ class MongoSeriesCatalog:
         else:
             new = await self.canonicalize_record(new)
         old = current
-        doc=new.as_doc(); doc.pop("_id",None)
-        await self.files.update_one({"_id":old.uid},{"$set":doc})
+        await self.files.update_one({"_id":old.uid},file_update(new))
         if old.sid != new.sid:
             await self.shows.update_one({"_id":old.sid},{"$inc":{"count":-1}})
             await self.shows.delete_one({"_id":old.sid,"count":{"$lte":0},"manual_title":{"$ne":True}})
