@@ -266,6 +266,22 @@ class FederatedCollection:
             raise DuplicateKeyError(f"E11000 duplicate key: _id {doc['_id']!r} already exists in the combined database")
         return await self._active_write(lambda c: c.insert_one(doc))
 
+    async def replace_one(self, filt, replacement, upsert=False, **kw):
+        """Replace a matching document on its existing physical cluster.
+        New documents follow the active write route; never duplicate an existing ID."""
+        async with self._identity_write("replace_one"):
+            for col in self.parts():
+                result = await col.replace_one(filt, replacement, upsert=False, **kw)
+                if result.matched_count:
+                    return result
+            if not upsert:
+                return result
+            key = replacement.get("_id", filt.get("_id"))
+            if key is not None and not isinstance(key, dict) and await self._exists({"_id":key}):
+                from pymongo.errors import DuplicateKeyError
+                raise DuplicateKeyError("Replacement upsert would duplicate an existing federated ID")
+            return await self._active_write(lambda col: col.replace_one(filt, replacement, upsert=True, **kw))
+
     async def update_one(self, filt, update, upsert=False, **kw):
         async with self._identity_write("update_one"):
             return await self._update_one(filt, update, upsert, **kw)
