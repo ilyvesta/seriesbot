@@ -93,7 +93,6 @@ async def run(ctx,client,status,ch,start,end,*,resume=False):
     cols,ck,mk,fk,cat=target(ctx)
     counts={"verified":0,"missing":0,"mismatch":0,"unknown":0,"saved":0}
     pos=start; blocks=0;last_report=0
-    key=None
     try:
         # Check actual channel visibility before inferring anything from empty messages.
         chat=await client.get_chat(ch)
@@ -105,6 +104,9 @@ async def run(ctx,client,status,ch,start,end,*,resume=False):
         settings=await ctx.store.settings()
         # Independent durable cursors: a quota-blocked part never advances.
         positions={i:int(settings.get(checkpoint_key(ch,i)) or 1) if resume else start for i in range(len(cols))}
+        if not resume:
+            # Explicit range resets both cursors even if one is currently blocked.
+            for i in positions:await ctx.store.set_setting(checkpoint_key(ch,i),start)
         if not available:raise RuntimeError("All storage clusters are near quota.")
         while available and not ctx.media_audit_stop:
             active=[i for i in available if positions[i]<=end]
