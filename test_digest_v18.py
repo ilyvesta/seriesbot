@@ -88,6 +88,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             async def get(self,path,params=None):
                 self.calls+=1
                 if path.startswith("trending/"):return {"results":[{"id":42}]}
+                if path=="search/tv":return {"results":[]}
                 if path=="discover/tv":return {"results":[{"id":42,"popularity":12}],"total_pages":1}
                 if path=="tv/42":return {"id":42,"name":"Example","popularity":12,"last_episode_to_air":{"season_number":2},"next_episode_to_air":{"season_number":2}}
                 if path=="tv/42/season/2":return {"episodes":[{"air_date":"2026-12-12","season_number":2,"episode_number":n} for n in range(1,6)]}
@@ -113,7 +114,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(relevant({"genre_ids":[10767]}))
         self.assertFalse(relevant({"genres":[{"id":10766}]}))
         self.assertTrue(relevant({"genre_ids":[16,18]}))
-        self.assertTrue(relevant({"genre_ids":[18,10766]}))
+        self.assertFalse(relevant({"genre_ids":[18,10766]}))
         self.assertTrue(relevant({"genre_ids":[]}))
 
     async def test_local_and_external_claims_compete_on_same_collection(self):

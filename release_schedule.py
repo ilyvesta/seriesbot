@@ -20,9 +20,22 @@ LOOKAHEAD=7
 SCRIPTED={10759,16,35,80,18,10751,10762,9648,10765,10768,37}
 UNSCRIPTED={10763,10764,10766,10767}
 
+EXCEPTIONS={"the graham norton show","graham norton show","saturday night live"}
+EXCLUDED_GENRES={10766,10767}  # Soap, Talk, even with Drama/Comedy
+EXCLUDED_TITLES={"watch what happens live with andy cohen","the daily show",
+                 "late night with seth meyers","jimmy kimmel live!","el hormiguero",
+                 "the young and the restless","beyond the gates","eastenders",
+                 "tomorrow is ours","ici tout commence"}
+
 def relevant(row):
+    title=str(row.get("name") or row.get("title") or "").strip().casefold()
+    if title in EXCEPTIONS:return True
+    if title in EXCLUDED_TITLES:return False
     genres=set(row.get("genre_ids") or [g.get("id") for g in row.get("genres",[]) if isinstance(g,dict)])
+    if genres & EXCLUDED_GENRES:return False
+    if str(row.get("type") or "").casefold() in {"talk show","soap opera"}:return False
     return not (genres & UNSCRIPTED and not genres & SCRIPTED)
+
 
 
 def local_now(now=None):
@@ -116,12 +129,17 @@ async def discover(api,now=None,pinned=()):
         if page>=int(data.get("total_pages") or 1):break
     # Explicitly tracked productions are checked even outside the discovery pages.
     ids=list(pinned_ids)
+    # The exceptions can be absent from scripted discover results.
+    for title in ("The Graham Norton Show","Saturday Night Live"):
+        found=await api.get("search/tv",{"query":title,"include_adult":"false"})
+        match=next((r for r in found.get("results",[]) if str(r.get("name","")).casefold()==title.casefold() and type(r.get("id")) is int),None)
+        if match and match["id"] not in ids:ids.append(match["id"])
     ids += [tid for tid in sorted(trending_rows,key=lambda tid:(min(trends[tid].values()),-popularity(trending_rows[tid]),tid)) if tid not in ids][:30]
     ids+= [r["id"] for r in sorted(candidates.values(),key=lambda r:(-popularity(r),r["id"])) if r["id"] not in ids]
     ids=ids[:MAX_SHOWS]
     async def details(tid):
         d=await api.get("tv/"+str(tid))
-        if d.get("id")!=tid or d.get("adult") or (tid not in pinned_ids and not relevant(d)):return None
+        if d.get("id")!=tid or d.get("adult") or not relevant(d):return None
         season_ids=set()
         for k in ("last_episode_to_air","next_episode_to_air"):
             e=d.get(k) or {}; sn=e.get("season_number")
@@ -137,7 +155,7 @@ async def discover(api,now=None,pinned=()):
         episodes=extract_episodes(tid,seasons,start,end)
         return {"tmdb":tid,"title":str(d.get("name") or "")[:150],"first_air_date":d.get("first_air_date"),
                 "popularity":popularity(d),"votes":int(d.get("vote_count") or 0),
-                "trending":trends.get(tid,{}),"episodes":episodes,"pinned":tid in pinned_ids}
+                "genre_ids":[g["id"] for g in d.get("genres",[]) if "id" in g],"type":d.get("type"),"trending":trends.get(tid,{}),"episodes":episodes,"pinned":tid in pinned_ids}
     rows=[]
     # Batch task creation too; the per-request semaphore limits concurrency.
     for i in range(0,len(ids),8):
@@ -165,6 +183,7 @@ async def catalogue_status(ctx,snapshot,now=None,grace_hours=24):
         if sid not in seed and b["tmdb"] not in reverse:reverse[b["tmdb"]]=sid
     result=[]
     for show in snapshot.get("shows",[]):
+        if not relevant(show):continue
         tid=show["tmdb"];sid=reverse.get(tid)
         episodes=show.get("episodes",[])
         if not episodes:continue

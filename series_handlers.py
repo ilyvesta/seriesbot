@@ -4166,6 +4166,9 @@ async def build_digest_draft(ctx, since: float, until: float, mode: str = "new",
     allowed=[x for x in ranked if x not in excluded]
     pinned=[x for x in allowed if x in included]
     order=rank_sids(entries,(pinned+[x for x in allowed if x not in pinned])[:cap])
+    from digest_v18 import saved_order,restore_order
+    prior=await saved_order(ctx,since) if mode=="new" else []
+    if prior:order=restore_order(order,prior,cap)
     dropped=[x for x in ranked if x not in order]
     others = []
     for sid, info in sorted(pool.items(), key=lambda kv: -kv[1]["newest"]):
@@ -4176,7 +4179,7 @@ async def build_digest_draft(ctx, since: float, until: float, mode: str = "new",
         if len(others) >= 300:
             break
     return {"mode": mode, "since": float(since), "until": float(until), "cap": cap, "order": order[:cap],
-            "dropped": dropped, "entries": entries, "others": others, "sel": 0, "manual_included":included, "manual_excluded":excluded, "shows_map": {k: {"title": v.get("title"), "year": v.get("year")} for k, v in shows_map.items() if k in {o["sid"] for o in others}}}
+            "dropped": dropped, "entries": entries, "others": others, "sel": 0, "manual_order":bool(prior), "manual_included":included, "manual_excluded":excluded, "shows_map": {k: {"title": v.get("title"), "year": v.get("year")} for k, v in shows_map.items() if k in {o["sid"] for o in others}}}
 
 
 def format_digest_post(entries: list[dict], bot_username: str, footer: str, group_link: str = "") -> str:
@@ -4221,7 +4224,7 @@ def digest_preview_screen(draft: dict, s: dict) -> tuple[str, list]:
     lines = [f"<b>{'✏️ Edit posted digest' if edit else '📝 Digest preview'}</b> · {len(order)}/{draft['cap']} shows", ""]
     window = f"Window: {_lagos_str(draft['since'])} → now ({_lagos_str(draft['until'])} Lagos)"
     lines.append(window)
-    lines.append("Popularity-ranked · auto-publish at 1 PM Lagos if not already sent.")
+    lines.append("Popularity-ranked by default · manual order supported · auto-publish at 1 PM Lagos.")
     if edit:
         lines.append("New shows are marked 🆕. Updating the post moves the cutoff to now: anything indexed after it goes in the next digest.")
     lines.append("")
@@ -4248,7 +4251,8 @@ def digest_preview_screen(draft: dict, s: dict) -> tuple[str, list]:
     for i in range(0, len(nums), 5):
         rows.append(nums[i:i + 5])
     if order:
-        rows.append([Btn("❌ Drop", "sdg:drop")])
+        rows.append([Btn("⏫ Top", "sdg:top"), Btn("⬆ Up", "sdg:up"), Btn("⬇ Down", "sdg:down"), Btn("❌ Drop", "sdg:drop")])
+        rows.append([Btn("Popularity order", "sdg:rank")])
     bench_n = len(draft.get("dropped") or ()) + len(draft.get("others") or ())
     rows.append([Btn(f"➕ Add / swap in ({bench_n})", "sdg:bench:0"), Btn("♻️ Refresh", "sdg:refresh")])
     rows.append([Btn("✅ Update the post" if edit else "✅ Send to channel", "sdg:send")])
@@ -4296,7 +4300,8 @@ async def _digest_bot_username(ctx, client) -> str:
 async def digest_publish(ctx, client, draft: dict, now=None) -> tuple[bool, str]:
     from digest_v18 import publish
     from release_schedule import rank_sids
-    draft=dict(draft,order=rank_sids(draft["entries"],draft["order"]))
+    if not draft.get("manual_order"):
+        draft=dict(draft,order=rank_sids(draft["entries"],draft["order"]))
     return await publish(ctx,client,draft,_digest_send,now)
 
 
@@ -4402,6 +4407,11 @@ async def digest_panel_cb(ctx, client, cb, show, parts: list[str]) -> None:
             since, base = (float(last) if last is not None else series_latest_due_cutoff()), None
         await cb.answer("Building the preview…")
         d = await build_digest_draft(ctx, since, now, mode, base)
+        if mode=="edit":
+            from digest_v18 import restore_order
+            prior=old["order"] if act=="refresh" and old else list(base or ())
+            d["order"]=restore_order(d["order"],prior,d["cap"])
+            d["manual_order"]=True
         d["posted"] = list(base or ())
         drafts[uid] = d
         if not d["order"]:
@@ -4458,12 +4468,26 @@ async def digest_panel_cb(ctx, client, cb, show, parts: list[str]) -> None:
         i = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
         d["sel"] = max(0, min(i, len(order) - 1)) if order else 0
         await render_preview(); return
+    if act == "rank":
+        from release_schedule import rank_sids
+        from digest_v18 import remember_selection
+        d["order"]=rank_sids(d["entries"],order)
+        d["sel"]=0
+        d["manual_order"]=False
+        await remember_selection(ctx,d)
+        await render_preview();return
     if act in ("top", "up", "down", "drop"):
         i = d.get("sel", 0)
         if not order or i >= len(order):
             await cb.answer(); return
         if act != "drop":
-            await cb.answer("Digest order follows TMDB popularity."); return
+            from digest_v18 import remember_selection
+            target = 0 if act=="top" else max(0,i-1) if act=="up" else min(len(order)-1,i+1)
+            order.insert(target,order.pop(i))
+            d["sel"]=target
+            d["manual_order"]=True
+            await remember_selection(ctx,d)
+            await render_preview();return
         sid=order.pop(i)
         d.setdefault("dropped", []).insert(0,sid); d["sel"]=max(0,min(i,len(order)-1))
         d["manual_included"]=[x for x in d.get("manual_included",[]) if x!=sid]
@@ -4503,7 +4527,8 @@ async def digest_panel_cb(ctx, client, cb, show, parts: list[str]) -> None:
         d["manual_excluded"]=[x for x in d.get("manual_excluded",[]) if x!=sid]
         from release_schedule import rank_sids
         from digest_v18 import remember_selection
-        d["order"]=rank_sids(d["entries"],order);d["sel"]=d["order"].index(sid)
+        d["order"]=list(order) if d.get("manual_order") else rank_sids(d["entries"],order)
+        d["sel"]=d["order"].index(sid)
         await remember_selection(ctx,d)
         await render_preview("Added."); return
     if act == "send":
