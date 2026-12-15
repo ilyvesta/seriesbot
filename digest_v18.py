@@ -10,7 +10,7 @@ import logging
 import time
 from datetime import datetime, timezone
 from pymongo.errors import DuplicateKeyError
-from release_schedule import local_now,due_cutoff,catalogue_status,rank_sids
+from release_schedule import local_now,due_cutoff,catalogue_status,rank_sids,relevant
 
 log=logging.getLogger(__name__)
 MAX_AGE=24*3600
@@ -24,7 +24,10 @@ def collection(ctx):
 async def snapshot(ctx):
     row=await collection(ctx).find_one({"_id":"schedule"}) or {}
     data=row.get("data") or {}
-    return data if data.get("schema")==1 and 0<=time.time()-float(data.get("fetched_at",0))<=MAX_AGE else {}
+    if data.get("schema")!=1 or not 0<=time.time()-float(data.get("fetched_at",0))<=MAX_AGE:return {}
+    shows=[s for s in data.get("shows",[]) if relevant(s)]
+    allowed={s["tmdb"] for s in shows}
+    return {**data,"shows":shows,"availability":[r for r in data.get("availability",[]) if r.get("tmdb") in allowed]} if "availability" in data else {**data,"shows":shows}
 
 async def popularity_map(ctx):
     from series_metadata import registry
