@@ -17,3 +17,5 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements.txt
       - run: python -m compileall -q . && python -m unittest discover -v -p 'test_*.py'
+
+# Recheck updated discovery fixtures.
