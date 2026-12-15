@@ -56,6 +56,17 @@ async def scheduled_slots(ctx,scores,until):
             if aired and aired<=day:out.setdefault(sid,set()).add((e["season"],e["episode"]))
     return out
 
+def restore_order(ranked,prior,cap):
+    # Preserve the relative order of selected survivors; append newly eligible titles.
+    available=set(ranked)
+    first=list(dict.fromkeys(x for x in prior if x in available))
+    return (first+[x for x in ranked if x not in first])[:cap]
+
+async def saved_order(ctx,since,now=None):
+    row=await collection(ctx).find_one({"_id":"draft"}) or {}
+    if row.get("day")!=local_now(now).date().isoformat() or row.get("since")!=float(since):return []
+    return row.get("manual_order",[])
+
 async def remember_selection(ctx,draft):
     # Only explicit curation actions persist an override; opening a preview
     # alone does not freeze automatic discovery or the publication window.
@@ -63,7 +74,8 @@ async def remember_selection(ctx,draft):
     await collection(ctx).update_one({"_id":"draft"},{"$set":{
         "since":float(draft["since"]),"day":local_now().date().isoformat(),
         "included":list(draft.get("manual_included",[]))[:30],
-        "excluded":list(draft.get("manual_excluded",[]))[:300]}},upsert=True)
+        "excluded":list(draft.get("manual_excluded",[]))[:300],
+        "manual_order":list(draft.get("order",[]))[:30] if draft.get("manual_order") else []}},upsert=True)
 
 async def saved_selection(ctx,since,now=None):
     row=await collection(ctx).find_one({"_id":"draft"}) or {}
@@ -126,6 +138,10 @@ async def deadline_draft(ctx,now=None):
     pinned=[x for x in selected if x in included]
     chosen=pinned+[x for x in selected if x not in pinned][:max(0,draft["cap"]-len(pinned))]
     draft["order"]=rank_sids(draft["entries"],chosen[:draft["cap"]])
+    prior=await saved_order(ctx,since,now)
+    if prior:
+        draft["order"]=restore_order(draft["order"],prior,draft["cap"])
+        draft["manual_order"]=True
     if not draft["order"]:
         ctx.digest_empty_check=time.monotonic()+300
         return None
