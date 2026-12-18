@@ -10,7 +10,7 @@ import logging
 import time
 from datetime import datetime, timezone
 from pymongo.errors import DuplicateKeyError
-from release_schedule import local_now,due_cutoff,catalogue_status,rank_sids,relevant
+from release_schedule import local_now,due_cutoff,catalogue_status,rank_sids,relevant,briefing_rows
 
 log=logging.getLogger(__name__)
 MAX_AGE=24*3600
@@ -171,8 +171,9 @@ async def briefing(ctx,client,data,now=None):
     if await col.find_one({"_id":key}):return
     rows=data.get("availability")
     if rows is None:return  # only the external reconciler supplies a briefing snapshot
+    rows=briefing_rows(data,rows,now)
     groups=[("Missing releases","missing"),("Awaiting files","awaiting"),("Identity review / new releases","identity_review"),("Expected today","expected_today"),("Upcoming releases","upcoming")]
-    lines=["<b>Vesta · Series release briefing</b>","TMDB dates; catalogue availability as of the last scheduled refresh. Open the control panel to recheck."]
+    lines=["<b>Vesta · Series release briefing</b>","Current trending, actively indexed and explicitly tracked shows. TMDB dates; catalogue availability as of last refresh."]
     for label,status in groups:
         subset=[r for r in rows if r["status"]==status]
         lines.append(f"\\n<b>{label} ({len(subset)})</b>".replace("\\n","\n"))
@@ -204,7 +205,7 @@ async def control_action(ctx,client,cb,show,act):
         await show("<b>Release schedule unavailable</b>\nThe external schedule refresh has not supplied a recent snapshot. No missing releases are inferred from stale data.",rows)
         await cb.answer();return
     await cb.answer("Checking indexed episodes…")
-    items=await catalogue_status(ctx,data)
+    items=briefing_rows(data,await catalogue_status(ctx,data))
     groups={"missing":{"missing","awaiting","identity_review"},"upcoming":{"upcoming","expected_today"},"calendar":{"upcoming","expected_today","missing","awaiting","available","identity_review"}}
     items=[x for x in items if x["status"] in groups[act]]
     if act=="calendar":items.sort(key=lambda r:(r["air_date"],-r["popularity"],r["season"],r["episode"]))
