@@ -16,3 +16,16 @@ class DigestCurationTests(unittest.TestCase):
         self.assertTrue(relevant({"name":"Scripted comedy","genre_ids":[35]}))
         self.assertFalse(relevant({"title":"The Daily Show"}))
         self.assertFalse(relevant({"name":"Another soap","type":"Soap Opera"}))
+
+    def test_briefing_current_relevance_and_date_rollover(self):
+        from release_schedule import briefing_rows,LAGOS
+        from datetime import datetime
+        def show(tid,title,**kw):return dict(tmdb=tid,title=title,**kw)
+        def ep(tid,title,**kw):
+            return dict(dict(tmdb=tid,title=title,season=1,episode=1,air_date="2026-12-17",status="expected_today",sid=None,popularity=10),**kw)
+        shows=[show(1,"New Drama",trending={"week":5}),show(2,"Running Man",trending={"day":1}),show(3,"Old Daily"),show(4,"Tracked",pinned=True),show(5,"Active"),show(6,"Huge",trending={"day":3})]
+        rows=[ep(1,"New Drama"),ep(2,"Running Man",episode=831),ep(3,"Old Daily"),ep(4,"Tracked"),ep(5,"Active",sid="local",status="available"),ep(6,"Huge",episode=801)]
+        out=briefing_rows({"shows":shows},rows,datetime(2026,12,18,8,tzinfo=LAGOS))
+        self.assertEqual({r["tmdb"] for r in out},{1,4,5})
+        self.assertEqual(next(r for r in out if r["tmdb"]==1)["status"],"identity_review")
+        self.assertEqual(next(r for r in out if r["tmdb"]==5)["status"],"available")

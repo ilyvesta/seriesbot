@@ -155,7 +155,8 @@ async def discover(api,now=None,pinned=()):
         episodes=extract_episodes(tid,seasons,start,end)
         return {"tmdb":tid,"title":str(d.get("name") or "")[:150],"first_air_date":d.get("first_air_date"),
                 "popularity":popularity(d),"votes":int(d.get("vote_count") or 0),
-                "genre_ids":[g["id"] for g in d.get("genres",[]) if "id" in g],"type":d.get("type"),"trending":trends.get(tid,{}),"episodes":episodes,"pinned":tid in pinned_ids}
+                "genre_ids":[g["id"] for g in d.get("genres",[]) if "id" in g],"type":d.get("type"),"trending":trends.get(tid,{}),"episodes":episodes,"pinned":tid in pinned_ids,
+                "number_of_seasons":d.get("number_of_seasons"),"number_of_episodes":d.get("number_of_episodes")}
     rows=[]
     # Batch task creation too; the per-request semaphore limits concurrency.
     for i in range(0,len(ids),8):
@@ -200,3 +201,45 @@ async def catalogue_status(ctx,snapshot,now=None,grace_hours=24):
             if not verified and status in ("missing","awaiting"):status="identity_review"
             result.append({**e,"sid":sid if verified else None,"title":show["title"],"popularity":show["popularity"],"status":status})
     return sorted(result,key=lambda r:(priority_key(r),r["air_date"],r["season"],r["episode"]))
+
+# Briefing curation only: this does not change the catalogue, search or public
+# upload Digest ordering. Explicitly tracked productions override the filter.
+BRIEFING_EXCLUDED={
+    "running man","doraemon","kamen rider","good mythical morning","men on a mission",
+    "how do you play","kbs drama special","jeopardy","critical role","wwe main event",
+    "de slimste mens ter wereld","wer weiss denn sowas","al fondo hay sitio","a madrasta",
+    "aibou tokyo detective duo","chibi maruko chan","soko stuttgart",
+}
+
+def briefing_rows(data,rows,now=None):
+    from normalize import normalize
+    from collections import defaultdict
+    by=defaultdict(list)
+    for r in rows:by[r["tmdb"]].append(r)
+    selected=[]
+    for show in data.get("shows",[]):
+        tid=show["tmdb"];items=by[tid]
+        if not items or not relevant(show):continue
+        pinned=bool(show.get("pinned")) or normalize(show.get("title")) in EXCEPTIONS
+        trend=show.get("trending") or {}
+        trending=any(type(rank) is int and 1<=rank<=20 for rank in trend.values())
+        active=any(r.get("sid") and r.get("status")=="available" for r in items)
+        genres=set(show.get("genre_ids") or ())
+        max_season=max((r["season"] for r in items),default=0)
+        max_episode=max((r["episode"] for r in items),default=0)
+        dates={r["air_date"] for r in items}
+        high_volume=max_episode>200 or (len(dates)>6 and len(items)>8)
+        if not pinned:
+            if normalize(show.get("title")) in BRIEFING_EXCLUDED:continue
+            if genres & UNSCRIPTED and normalize(show.get("title")) not in EXCEPTIONS:continue
+            if high_volume:continue
+            if max_season>15 and not (active and trending):continue
+            if not (trending or active):continue
+        for item in items:
+            r=dict(item)
+            st=schedule_status(r["air_date"],r.get("status")=="available",now)
+            if not r.get("sid") and st in ("missing","awaiting"):st="identity_review"
+            r["status"]=st
+            selected.append((not pinned,not trending,not active,r))
+    selected.sort(key=lambda x:(x[:3],priority_key(x[3]),x[3]["air_date"],x[3]["season"],x[3]["episode"]))
+    return [r for *_,r in selected]
