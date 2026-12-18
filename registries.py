@@ -30,6 +30,17 @@ def _prefix(handle: str, *, at_required: bool) -> re.Pattern:
 
 
 UPLOADERS: tuple[Uploader, ...] = (
+    # Verified explicit uploader conventions shared with FilmBot. Do not
+    # remove bare language words, arbitrary underscore handles or title words.
+    Uploader("RARBG", re.compile(r"(?i)^\s*@?R[ ._-]+A[ ._-]+R[ ._-]+B[ ._-]+G(?=[._\s\-:|])[._\s\-:|]+")),
+    Uploader("RARBG", _prefix(r"RARBG", at_required=True)),
+    Uploader("BM Links", _prefix(r"BM[ ._-]+Links", at_required=True)),
+    Uploader("Cinema Beacon", _prefix(r"Cinema[ ._-]+Beacon", at_required=True)),
+    Uploader("FBM language", _prefix(r"FBM[ ._-]+(?:Tamil|Telugu|Malayalam|Kannada|Hindi)", at_required=True)),
+    Uploader("CC X265", _prefix(r"CC[ ._-]+X265", at_required=True)),
+    Uploader("Tamilrockers TG", _prefix(r"Tamilrockers[ ._-]+TG", at_required=True)),
+    Uploader("MC South", _prefix(r"Mc[ ._-]+South", at_required=True)),
+    Uploader("Tamil Moviesu", _prefix(r"Tamil[ ._-]+Moviesu", at_required=True)),
     Uploader("Givenaway", _prefix(r"Givenaway", at_required=True), dotted=True),
     Uploader("MovArchive", _prefix(r"MovArchive", at_required=True), dotted=True),
     Uploader("moviezday", _prefix(r"moviezday", at_required=True), dotted=True),
