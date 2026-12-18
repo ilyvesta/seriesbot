@@ -12,10 +12,11 @@ VIDEO = r'\.(?:mkv|mp4|avi|flv|webm|mov|ts)(?:\.(?:mkv|mp4|avi))?$'
 NEW_RULES = frozenset({'numbered_eng_sub','fanszz_double','thai_finale','episode_title_family',
     'british_series','advance_bravely_export','contextual_promo','explicit_episode_range',
     'lettered_episode','absolute_known_title','glued_episode_quality','reversed_season_episode',
-    'itou_collection','scums_wish_upload','number_of_total','thai_episode_first'})
+    'itou_collection','scums_wish_upload','number_of_total','thai_episode_first','repeated_episode_labels','dp_episode_title','audited_export_prefix','video_dimensions','wwf_dated_export','mst3k_episode_film_year'})
 # These are safe for moving numbering only in the precise layouts below.
-SKIP_RULES = NEW_RULES - {'contextual_promo','episode_title_family'}
-PATTERN = r'(?i)(?:^\d{1,4}[ ._-]+ENG[ ._-]*SUB|^\[\w+\]\s*E\d+\s+E\d+|@THLakorn|^Bob[ ._-]+Ross[ ._-]+|Class[ ._-]+of[ ._-]+the[ ._-]+Titans|Red[ ._-]+Shoe[ ._-]+Diaries|Ozark|Bandish[ ._-]+Bandits|Hamish[ ._-]+Macbeth|(?:My[ ._-]+Family|There[ ._-]+She[ ._-]+Goes)|English[ ._-]+subtitles[ ._-]+Advance|^Watch[ ._-]+Latest|^Weekly[ ._-]+Reliv|^Latest[ ._-]+|^Video[ ._-]+|Lordshiptv|drakor[._ ]id|\bS\d+E\d+[a-d](?=[ ._-])|\bS\d+E\d+(?:2160|1080|720|540|480|360)p|\b(?:Dragon[ ._-]+Ball[ ._-]+Z|Running[ ._-]+Man|Monster|Black[ ._-]+Bullet)[ ._-]+\d+|^YEMIN\d+|Itou[ ._-]+Junji|^@ADrama_Lovers[._ -]+EP\d+|\d+[ ._-]+of[ ._-]+\d+|^\[ΛV\]|^\[MV\]|^\w{1,20}[._ -]+hls[-_]\d+|^IMG[_-]\d+|^video[_-]\d{4}-\d{2}-\d{2}|^\[TH\]|\bE\d+\.?(?:END|FINALE)\b)'
+SKIP_RULES = NEW_RULES - {'contextual_promo','episode_title_family','wwf_dated_export','video_dimensions','mst3k_episode_film_year'}
+PATTERN = r'(?i)(?:^\d{1,4}[ ._-]+ENG[ ._-]*SUB|^\[\w+\]\s*E\d+\s+E\d+|@THLakorn|^Bob[ ._-]+Ross[ ._-]+|Class[ ._-]+of[ ._-]+the[ ._-]+Titans|Red[ ._-]+Shoe[ ._-]+Diaries|Ozark|Bandish[ ._-]+Bandits|Hamish[ ._-]+Macbeth|(?:My[ ._-]+Family|There[ ._-]+She[ ._-]+Goes|Our[ ._-]+Girl)|English[ ._-]+subtitles[ ._-]+Advance|^Watch[ ._-]+Latest|^Weekly[ ._-]+Reliv|^Latest[ ._-]+|^Video[ ._-]+|Lordshiptv|drakor[._ ]id|\bS\d+E\d+[a-d](?=[ ._-])|\bS\d+E\d+(?:2160|1080|720|540|480|360)p|\b(?:Dragon[ ._-]+Ball[ ._-]+Z|Running[ ._-]+Man|Monster|Black[ ._-]+Bullet)[ ._-]+\d+|^YEMIN\d+|Itou[ ._-]+Junji|^@ADrama_Lovers[._ -]+EP\d+|\d+[ ._-]+of[ ._-]+\d+|^\[ΛV\]|^\[MV\]|^\w{1,20}[._ -]+hls[-_]\d+|^IMG[_-]\d+|^video[_-]\d{4}-\d{2}-\d{2}|^\[TH\]|\bE\d+\.?(?:END|FINALE)\b)'
+PATTERN += r'|^MST3K[ ._-]+S00E\d{1,4}[ ._-]+|^WWF[ ._-]+Monday[ ._-]+Night[ ._-]+Raw[ ._-]+[0-9]{2}[ ._-]+[0-9]{2}[ ._-]+[0-9]{2}|[ ._-]Season[ ._-]+\d{1,2}[ ._-]+Episode[ ._-]+\d{1,4}[ ._-]+S\d{1,2}E\d{1,4}|^Copy[ ._-]+of[ ._-]+|^None[ ._-]+WWE[ ._-]+|^Chutti[ ._-]+TVDRAGON[ ._-]+BALL[ ._-]+Z|^@ADrama_Lovers[ ._-]+S\d{1,2}EP?\d{1,4}[ ._-]+D[ ._-]+P[ ._-]+2021|(?:1920|1440|1280|3840)[ ._-]*[x×][ ._-]*(?:1080|720|2160)(?=[ ._-])'
 PATTERN += r'|^Toonworld4all[ ._-]+|^Tamil[ ._-]+Cartoons[ ._-]+Rare[ ._-]+|^Chutti[ ._-]+TV[ ._-]+|^@Irfan[ ._-]+Ali[ ._-]+786[ ._-]+|Netflix[ ._-]+seriesbu|@Fanszz(?:EX)?\s+CV|~\s*(?:CV|CheekY)\s*~'
 
 @dataclass(frozen=True)
@@ -54,6 +55,22 @@ def parse_layout(name):
         if not t or len(t)>110 or not re.search(r'[^\W\d_]',t): return None
         if not eps or any(not 0<=e<=9999 for e in eps): return None
         return Layout(t,int(season),tuple(eps),rule,year=kw.pop('year',y),**kw)
+    # This exact MST3K special layout contains the featured film's release
+    # year after its episode title. It is not the television show's year.
+    m=re.fullmatch(r'(?i)MST3K[ ._-]+S00E(\d{1,4})[ ._-]+(.+?)\s*\((?:19|20)\d{2}\)',s)
+    if m:
+        return out('MST3K',0,[int(m[1])],'mst3k_episode_film_year',require_parent=True,ep_title=clean(s[m.start(2):]))
+    # Duplicate season/episode labels in an observed television export.
+    # Require the two explicit labels to agree; the words between them are
+    # metadata, not a second show identity.
+    m=re.match(r'(?i)^(.+?)(?:[ ._-]+S(\d{1,2}))?[ ._-]+Season[ ._-]+(\d{1,2})[ ._-]+Episode[ ._-]+(\d{1,4})[ ._-]+S(\d{1,2})E(\d{1,4})(?=[ ._-]|$)',s)
+    if m and int(m[3])==int(m[5]) and int(m[4])==int(m[6]) and (m[2] is None or int(m[2])==int(m[3])):
+        return out(m[1],m[3],[int(m[4])],'repeated_episode_labels')
+    # The uploader puts the season/episode before D.P.'s title/year and
+    # appends the episode name. Only this observed production is recognized.
+    m=re.match(r'(?i)^@ADrama_Lovers[ ._-]+S(\d{1,2})EP?(\d{1,4})[ ._-]+D[ ._-]+P[ ._-]+2021[ ._-]+(.+?)[ ._-]+(?:\d{3,4}p|[xh]26[45]|HDTV|WEB[ ._-]?DL)(?=[ ._-]|$)',s)
+    if m:
+        return out('D.P.',m[1],[int(m[2])],'dp_episode_title',year=2021,ep_title=clean(m[3]),require_parent=True)
     # Exact reviewed export/uploader conventions; ordinary title words and
     # abbreviations are never global promo tokens. Keep a unique live parent.
     m=re.fullmatch(r'(?i)S(\d{1,2})[ ._-]*E(\d{1,4})[ ._-]+(.+?)[ ._-]+Netflix[ ._-]+seriesbu',s)
@@ -89,7 +106,7 @@ def parse_layout(name):
     if m: return out(m[3],m[1],[int(m[2])],'episode_title_family',ep_title=clean(m[4]))
     m=re.fullmatch(r'(?i)\[S(\d{1,2})[ ._-]*Ep(\d{1,3})\]\s*(Ozark|Bandish Bandits)\s*[-–]\s*(.+)',s)
     if m: return out(m[3],m[1],[int(m[2])],'episode_title_family',ep_title=m[4],require_parent=True)
-    m=re.match(r'(?i)^(My[ ._-]+Family|There[ ._-]+She[ ._-]+Goes)[ ,._-]+Series[ ._-]+(\d{1,2})[ ,._-]+0*(\d{1,3})(?=[ ._-]|$)(.*)',s)
+    m=re.match(r'(?i)^(My[ ._-]+Family|There[ ._-]+She[ ._-]+Goes|Our[ ._-]+Girl)[ ,._-]+Series[ ._-]+(\d{1,2})[ ,._-]+0*(\d{1,3})(?=[ ._-]|$)(.*)',s)
     if m:
         ep=int(m[3]); tail=clean(m[4]); explicit=re.match(r'(?i)^Episode\s+(\d+)',tail)
         if explicit and int(explicit[1])!=ep: return None

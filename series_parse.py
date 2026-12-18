@@ -398,6 +398,32 @@ def _parse_series_legacy(raw: str, rules=None) -> SeriesParsed:
     if re.fullmatch(r"(?i)(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?:[._ -][a-z0-9]+)*\.(?:mkv|mp4|avi|webm)", name) or re.fullmatch(r"\d{10}[_-]\d+(?:\.[a-zA-Z0-9]+)?", name):
         return SeriesParsed(raw=raw, kind="none", hint="insufficient_title_information")
     name = re.sub(r"(?i)\.(mp4|mkv|avi)\1$", r".\1", name)
+    # Actual frame dimensions are quality metadata, not absolute episodes.
+    # Restrict rewriting to standard frame sizes followed by release metadata.
+    dims=re.compile(r"(?i)(?<![A-Za-z0-9])(?:1920[ ._-]*[x×][ ._-]*1080|1440[ ._-]*[x×][ ._-]*1080|1280[ ._-]*[x×][ ._-]*720|3840[ ._-]*[x×][ ._-]*2160)(?=[ ._-]+(?:[xh]26[45]|HEVC|AV1|FLAC|AAC|BD|BluRay|WEB|HDTV)(?=[ ._-]|$))")
+    if dims.search(name):
+        name=dims.sub(lambda m: re.search(r"(1080|720|2160)$",m.group(0))[1]+"p",name)
+        rule_hits.append("video_dimensions")
+    # File-copy and distributor labels, only in an explicit season layout.
+    # Preserve existing episode range, pack and part parsing by not rewriting
+    # the numbering itself. Parent corroboration is required for these labels.
+    if re.search(r"(?i)(?<![A-Za-z0-9])S\d{1,2}(?:[ ._-]*(?:E|EP)\d{1,4}|[ ._-]+)",name):
+        prefix=re.match(r"(?i)^(?:(?:Copy[ ._-]+of|Tamil[ ._-]+Cartoons[ ._-]+Rare|Chutti[ ._-]+TV)[ ._-]+|Chutti[ ._-]+TV(?=DRAGON[ ._-]+BALL[ ._-]+Z))",name)
+        if prefix:
+            name=name[prefix.end():]; rule_hits.extend(("audited_export_prefix","parent_required"))
+    wwf=re.match(r"(?i)^WWF[ ._-]+Monday[ ._-]+Night[ ._-]+Raw[ ._-]+(\d{2})[ ._-]+(\d{2})[ ._-]+(\d{2})(?=[ ._-])",name)
+    if wwf and 93<=int(wwf[3])<=99:
+        from datetime import date
+        try: day=date(1900+int(wwf[3]),int(wwf[1]),int(wwf[2]))
+        except ValueError: day=None
+        if day and day.weekday()==0:
+            name="WWE Monday Night Raw "+day.isoformat()+name[wwf.end():]
+            rule_hits.append("wwf_dated_export")
+        else:
+            return SeriesParsed(raw=raw,kind="none",hint="ambiguous_wwf_date",ext=raw_ext.upper())
+    # Literal missing-data placeholder in the observed WWE export only.
+    if re.match(r"(?i)^None[ ._-]+WWE(?=[ ._-])",name):
+        name=re.sub(r"(?i)^None[ ._-]+","",name); rule_hits.append("audited_export_prefix")
     # Split glued resolution/codec and Unicode multiplication codec spellings.
     name = re.sub(r"(?i)(?<![A-Za-z0-9])((?:2160|1440|1080|720|576|540|480|360|240)p)([xh]26[45])(?![A-Za-z0-9])", r"\1 \2", name)
     name = re.sub(r"(?<![A-Za-z0-9])×(26[45])(?![A-Za-z0-9])", r"x\1", name)
@@ -1056,6 +1082,11 @@ def parse_series(raw: str, rules=None) -> SeriesParsed:
         return SeriesParsed(raw=raw,kind='none',hint='ambiguous_crossover')
     if re.match(r'(?i)^\s*\[MV\]',raw):
         return SeriesParsed(raw=raw,kind='none',hint='music_video')
+    repeated=re.search(r'(?i)(?:[ ._-]+S(\d{1,2}))?[ ._-]+Season[ ._-]+(\d{1,2})[ ._-]+Episode[ ._-]+(\d{1,4})[ ._-]+S(\d{1,2})E(\d{1,4})(?=[ ._-]|$)',raw)
+    if repeated and (int(repeated[2])!=int(repeated[4]) or int(repeated[3])!=int(repeated[5]) or repeated[1] is not None and int(repeated[1])!=int(repeated[2])):
+        return SeriesParsed(raw=raw,kind='none',hint='conflicting_episode_labels',ext=ext.upper())
+    if re.match(r'(?i)^S00E\d{1,4}[ ._-]+Championsheeps[ ._-]+',raw):
+        return SeriesParsed(raw=raw,kind='none',hint='episode_title_only',ext=ext.upper())
     layout=parse_layout(raw)
     if layout:
         cfg=normalize_parser_rules(rules) if rules is not None else get_active_parser_rules()
@@ -1069,9 +1100,14 @@ def parse_series(raw: str, rules=None) -> SeriesParsed:
         return SeriesParsed(raw=raw,kind='episode',show=canonical_title(_smart_case(layout.title)),year=layout.year,
             season=layout.season,episodes=layout.episodes,absolute=not layout.season,
             ep_title=layout.ep_title,part=layout.part,resolution=res,source=source,codec=codec,
+            special=layout.rule=="mst3k_episode_film_year" and layout.episodes==(0,),
+            special_label="Episode 00" if layout.rule=="mst3k_episode_film_year" and layout.episodes==(0,) else "",
             languages=langs,tags=tags,ext=ext,explicit=True,
             rule_hits=(layout.rule,)+(('finale_end',) if layout.rule=='thai_finale' else ())+(('parent_required',) if layout.require_parent else ()))
-    return _parse_series_legacy(raw,rules)
+    parsed=_parse_series_legacy(raw,rules)
+    if 'video_dimensions' in parsed.rule_hits and not parsed.explicit and (not parsed.episodes or any(e in (1080,720,2160,1920,1440,1280,3840) for e in parsed.episodes)):
+        return SeriesParsed(raw=raw,kind='none',ext=ext.upper(),hint='dimensions_not_episode')
+    return parsed
 
 
 # Technical words that are also ordinary title words (kept when they sit in a title).

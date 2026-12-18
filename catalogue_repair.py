@@ -285,6 +285,8 @@ async def propose(ctx, old, mode, dest, promos, rules, manual, aliases, unattend
     # Do not rewrite numbering based on a different weak reading. Known new
     # parser fixes may change the number only in an explicit reviewed run.
     changed_number=(p.season,p.episodes,p.kind)!=(old.season,old.episodes,old.kind)
+    if changed_number and set(p.rule_hits)&{"wwf_dated_export","video_dimensions"}:
+        return _review(old,"Historical numbering or frame dimensions changed; verify manually")
     verified_rule=bool(set(p.rule_hits)&{'uploader_sketch','numbered_hamish_macbeth','dated_programme_prefix','animerg_numbered_episode','so_bracketed_episode','fanszz_episode_first','anime_gallery_special'})
     explicit_correction=(mode=='show' and sid!=old.sid and (p.explicit or p.uploader or re.search(r'(?i)\bystv\b',old.name)))
     if changed_number and not (verified_rule or explicit_correction):
@@ -332,6 +334,8 @@ async def propose_all(ctx, old, p, promos, rules, aliases):
     if verified:
         sid,title,year=verified['target_sid'],verified['target_title'],verified['target_year']
     changed_number=(p.season,p.episodes,p.kind)!=(old.season,old.episodes,old.kind)
+    if changed_number and set(p.rule_hits)&{"wwf_dated_export","video_dimensions"}:
+        return _review(old,"Historical numbering or frame dimensions changed; verify manually")
     # Most valid records in a deep scan need no database lookups at all.
     codec_fix=bool(re.search(PATTERNS['codec'],old.name,re.I))
     known=bool(set(p.rule_hits)&{'finale_end','finale_word','timestamp_prefix','numbered_upload_prefix',
