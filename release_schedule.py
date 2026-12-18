@@ -199,7 +199,8 @@ async def catalogue_status(ctx,snapshot,now=None,grace_hours=24):
         for e in episodes:
             status=schedule_status(e["air_date"],(e["season"],e["episode"]) in slots,now,grace_hours)
             if not verified and status in ("missing","awaiting"):status="identity_review"
-            result.append({**e,"sid":sid if verified else None,"title":show["title"],"popularity":show["popularity"],"status":status})
+            result.append({**e,"sid":sid if verified else None,"title":show["title"],"popularity":show["popularity"],"status":status,
+                           "active_season":any(s==e["season"] for s,_ in slots)})
     return sorted(result,key=lambda r:(priority_key(r),r["air_date"],r["season"],r["episode"]))
 
 # Briefing curation only: this does not change the catalogue, search or public
@@ -223,7 +224,7 @@ def briefing_rows(data,rows,now=None):
         pinned=bool(show.get("pinned")) or normalize(show.get("title")) in EXCEPTIONS
         trend=show.get("trending") or {}
         trending=any(type(rank) is int and 1<=rank<=20 for rank in trend.values())
-        active=any(r.get("sid") and r.get("status")=="available" for r in items)
+        active=any(r.get("sid") and (r.get("status")=="available" or r.get("active_season")) for r in items)
         genres=set(show.get("genre_ids") or ())
         max_season=max((r["season"] for r in items),default=0)
         max_episode=max((r["episode"] for r in items),default=0)
