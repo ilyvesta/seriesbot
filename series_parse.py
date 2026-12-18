@@ -452,6 +452,12 @@ def _parse_series_legacy(raw: str, rules=None) -> SeriesParsed:
     # This runs BEFORE promo stripping and episode extraction, because the generic @handle
     # remover would otherwise eat the title ("@Givenaway.Coroner.[S01E03]").
     uploader = "AnimeRG" if ar else ("SO" if "so_bracketed_episode" in rule_hits else None); group_hint = "AnimeRG" if ar else None; keep_year = False
+    # Recognize a separated RARBG release-group suffix without treating the
+    # individual letters as title or episode metadata.
+    _rg = re.search(r"(?i)(?<![A-Za-z0-9])R[ ._-]+A[ ._-]+R[ ._-]+B[ ._-]+G(?=\s*[\])}]?\s*$)", name)
+    if _rg and (_RES_RE.search(name[:_rg.start()]) or re.search(r"(?i)(?:x26[45]|h26[45]|hevc|bluray|web[ ._-]?(?:dl|rip))", name[:_rg.start()])):
+        name = name[:_rg.start()] + "RARBG" + name[_rg.end():]
+        group_hint = "RARBG"
     name, _up = strip_uploader_prefix(name)
     if _up:
         uploader = _up.name
