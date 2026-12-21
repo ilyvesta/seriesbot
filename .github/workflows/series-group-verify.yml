@@ -1,0 +1,64 @@
+name: Validate bounded SeriesBot whole-group repair
+on:
+  push:
+    branches: [series-group-repair-20261221]
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Exercise existing and new repair paths
+        run: |
+          python -m compileall -q .
+          python -m unittest -v test_group_repair test_mst3k_repair test_fragment_repair test_wider_parser_audit test_uploader_prefix_guards
+      - name: Wait for the read-only registry census
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in $(seq 1 75); do
+            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/50769845460" --jq '.status + " " + (.conclusion // "")')
+            case "$state" in
+              "completed success") exit 0 ;;
+              completed*) echo "Read-only census did not succeed: $state"; exit 1 ;;
+            esac
+            sleep 20
+          done
+          echo "Read-only census not complete before verification bound"
+          exit 1
+      - name: Retrieve the exact verified registry
+        uses: actions/download-artifact@v4
+        with:
+          name: verified-series-group-registry
+          run-id: 50769845460
+          github-token: ${{ github.token }}
+          path: .
+      - name: Validate registry and batch limits
+        run: |
+          python - <<'PY'
+          from group_repair import load_manifest,split_batches,MAX_BATCH_FILES,MAX_BATCH_GROUPS
+          entries,fp=load_manifest()
+          batches=split_batches(entries)
+          assert all(sum(r['count'] for r in b)<=MAX_BATCH_FILES and len(b)<=MAX_BATCH_GROUPS for b in batches)
+          print('VERIFIED_GROUP_REGISTRY',len(entries),sum(r['count'] for r in entries),fp)
+          for i,b in enumerate(batches,1):
+              print('VERIFIED_BATCH',i,len(b),sum(r['count'] for r in b))
+          PY
+      - name: Commit only the verified metadata registry to the repair branch
+        if: github.ref == 'refs/heads/series-group-repair-20261221'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add series-group-registry.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Bundle verified number-preserving series group registry"
+            git push origin HEAD:series-group-repair-20261221
+          fi

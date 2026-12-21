@@ -79,12 +79,17 @@ async def guard(ctx,g,pending=False):
     children=[d async for d in cat.files.find({"sid":s},{"_id":1}).limit(len(rr)+1)]
     if len(children)!=len(remaining) or {d["_id"] for d in children}!={r["before"]["_id"] for r in remaining}:return "source child set changed",None
     return None,{"source":source,"remaining":remaining}
-async def preview(ctx,kind="fragments"):
+async def preview(ctx,kind="fragments",batch=1):
     cat=ctx.series_catalog
     held=defaultdict(int)
+    batches=None;manifest_hash=None
     if kind=="mst3k":
         from mst3k_repair import build_registry,guarded
         groups,fp,initial_held=await build_registry(ctx)
+        held.update(initial_held);guard_fn=guarded
+    elif kind=="groups":
+        from group_repair import build_registry,guarded
+        groups,fp,initial_held,batches,manifest_hash=await build_registry(ctx,batch)
         held.update(initial_held);guard_fn=guarded
     else:groups,fp=load_registry();guard_fn=guard
     async with cat._catalogue_write("fragments.preview.start"):
@@ -97,10 +102,17 @@ async def preview(ctx,kind="fragments"):
             reason,_=await guard_fn(ctx,g)
         if reason:held[reason]+=len(g["rows"])
         else:accepted.append(g["source_sid"])
+    if kind=="groups":
+        # Only accepted groups belong to the approved fingerprint. Held groups
+        # cannot later be added to the write list by editing a checkpoint.
+        from group_repair import fingerprint
+        selected=set(accepted)
+        groups=[g for g in groups if g["source_sid"] in selected]
+        fp=fingerprint(groups,batch,manifest_hash)
     async with cat._catalogue_write("fragments.preview.save"):
         old=await cat.maintenance_state.find_one({"_id":STATE})
         if old and old["status"] in ("applying","preview"):raise ValueError("Another fragment plan exists.")
-        p={"_id":STATE,"token":secrets.token_hex(8),"status":"preview","registry":fp,"groups":accepted,"pos":0,"pending":False,"applied":0,"held":0,"preview_held":dict(held),"kind":kind,"frozen_groups":groups if kind=="mst3k" else [],"planned":sum(len(g["rows"]) for g in groups if g["source_sid"] in set(accepted))}
+        p={"_id":STATE,"token":secrets.token_hex(8),"status":"complete" if kind=="groups" and not accepted else "preview","registry":fp,"groups":accepted,"pos":0,"pending":False,"applied":0,"held":0,"preview_held":dict(held),"kind":kind,"frozen_groups":groups if kind in ("mst3k","groups") else [],"batch":batch if kind=="groups" else None,"batches":batches,"manifest":manifest_hash,"planned":sum(len(g["rows"]) for g in groups if g["source_sid"] in set(accepted))}
         await cat.maintenance_state.update_one({"_id":STATE},{"$set":{k:v for k,v in p.items() if k!="_id"}},upsert=True)
         if await cat.maintenance_state.find_one({"_id":STATE})!=p:raise RuntimeError("Preview persistence failed")
     return p
@@ -111,11 +123,17 @@ async def apply(ctx,token=None,resume=False,kind="fragments"):
         saved=await cat.maintenance_state.find_one({"_id":STATE})
         if not saved or saved.get("kind")!=kind:raise ValueError("No MST3K preview.")
         groups=saved.get("frozen_groups",[]);fp=fingerprint(groups);guard_fn=guarded
+    elif kind=="groups":
+        from group_repair import fingerprint,guarded
+        saved=await cat.maintenance_state.find_one({"_id":STATE})
+        if not saved or saved.get("kind")!=kind:raise ValueError("No series group preview.")
+        groups=saved.get("frozen_groups",[]);fp=fingerprint(groups,saved.get("batch"),saved.get("manifest"));guard_fn=guarded
     else:groups,fp=load_registry();guard_fn=guard
     by={g["source_sid"]:g for g in groups}
     async with cat._catalogue_write("fragments.start"):
         p=await cat.maintenance_state.find_one({"_id":STATE})
         if not p or p.get("kind","fragments")!=kind or p["registry"]!=fp:raise ValueError("Missing plan or registry changed; no writes.")
+        if kind=="groups" and p["groups"]!=[g["source_sid"] for g in groups]:raise ValueError("Approved group list changed; no writes.")
         if resume:
             if p["status"]!="applying":raise ValueError("No interrupted fragment apply.")
         elif p["status"]!="preview" or token!=p["token"]:raise ValueError("Wrong preview token.")
@@ -124,6 +142,7 @@ async def apply(ctx,token=None,resume=False,kind="fragments"):
         async with cat._catalogue_write("fragments.group"):
             p=await cat.maintenance_state.find_one({"_id":STATE})
             if p["status"]!="applying" or p["registry"]!=fp:raise ValueError("Plan changed.")
+            if kind=="groups" and p["groups"]!=[g["source_sid"] for g in groups]:raise ValueError("Approved group list changed; no writes.")
             if p["pos"]>=len(p["groups"]):
                 await cat.maintenance_state.update_one({"_id":STATE},{"$set":{"status":"complete"}})
                 return await cat.maintenance_state.find_one({"_id":STATE})
@@ -168,10 +187,12 @@ async def apply(ctx,token=None,resume=False,kind="fragments"):
     return await cat.maintenance_state.find_one({"_id":STATE})
 def report(p,kind="fragments"):
     if not p:return f"No {kind} plan. /repair {kind} preview"
-    label="MST3K" if kind=="mst3k" else "Fragment"
+    label={"mst3k":"MST3K","groups":"Series group"}.get(kind,"Fragment")
     lines=[f"<b>{label} repair — {escape(p['status'])}</b>",f"Planned {p['planned']:,} files · groups {p['pos']:,}/{len(p['groups']):,}",f"Applied {p['applied']:,} · held at write {p['held']:,} · pending group {p['pending']}"]
+    if kind=="groups":lines.insert(1,f"Batch {p.get('batch')} / {p.get('batches')}")
     lines.extend(f"{escape(k)}: {n}" for k,n in p.get("preview_held",{}).items())
     if p["status"]=="preview":lines.append(f"/repair {kind} apply {p['token']}")
+    if kind=="groups" and p["status"]=="complete" and p.get("batch",0)<p.get("batches",0):lines.append(f"/repair groups preview {p['batch']+1}")
     if p["status"]=="applying":lines.append(f"/repair {kind} resume")
     lines.append("Number-preserving only; no Telegram deletions or user-reference redirects.")
     return "\n".join(lines)
@@ -183,7 +204,7 @@ async def command(ctx,uid,arg,say,spawn,kind="fragments"):
         p=None
     if mode=="status":return await say(report(p,kind))
     if mode=="review":
-        groups=(p or {}).get("frozen_groups",[]) if kind=="mst3k" else load_registry()[0];accepted=set(p.get("groups",[])) if p else set()
+        groups=(p or {}).get("frozen_groups",[]) if kind in ("mst3k","groups") else load_registry()[0];accepted=set(p.get("groups",[])) if p else set()
         rows=[g for g in groups if g["source_sid"] in accepted];page=max(1,int(value)) if value.isdigit() else 1
         lines=[f"<b>{kind} review {page}</b>"]
         flat=[r for g in rows for r in g["rows"]]
@@ -201,12 +222,14 @@ async def command(ctx,uid,arg,say,spawn,kind="fragments"):
             await cat.maintenance_state.update_one({"_id":STATE},{"$set":{"status":"discarded"}})
         return await say("Fragment preview discarded. No catalogue writes.")
     if mode not in ("preview","apply","resume"):return await say(f"/repair {kind} preview|apply TOKEN|resume|status|review PAGE|discard")
+    if kind=="groups" and mode=="preview" and value and (not value.isdigit() or len(value)>3 or int(value)<1):return await say("Use /repair groups preview BATCH (a positive integer).")
+    batch=int(value) if kind=="groups" and mode=="preview" and value else 1
     ctx.maintenance="repair";ctx.maintenance_stop.clear()
     try:msg=await say("Fragment repair operation started. /repair stop requests a safe stop.")
     except Exception:ctx.maintenance=None;raise
     async def job():
         try:
-            result=await preview(ctx,kind=kind) if mode=="preview" else await apply(ctx,value,resume=mode=="resume",kind=kind)
+            result=await preview(ctx,kind=kind,batch=batch) if mode=="preview" else await apply(ctx,value,resume=mode=="resume",kind=kind)
             await msg.edit_text(report(result,kind))
         except ValueError as exc:await msg.edit_text(escape(str(exc)))
         except Exception:
