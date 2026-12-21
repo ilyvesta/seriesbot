@@ -1,0 +1,24 @@
+name: Series complete-group parser validation (read only)
+on:
+  workflow_dispatch:
+  push:
+    branches: [series-group-preflight-20261221]
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Recompute census and verify complete candidate groups
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+        run: python tools/series_group_preflight.py

@@ -11,7 +11,7 @@ from normalize import normalize
 from series_catalog import _parse_series_text
 from series_parse import VIDEO_EXTS, SUB_EXTS
 
-def audit(dbs):
+def audit(dbs,review=None):
     counts=Counter(); shows=defaultdict(list); titles=defaultdict(set)
     for db in dbs:
         counts["cluster_databases"]+=1
@@ -55,12 +55,15 @@ def audit(dbs):
             if counts["files_examined"]%25000==0:
                 print(f"Examined {counts['files_examined']:,} series files; read only.",flush=True)
         counts["ending_file_count"]+=db.series_files.count_documents({})
+    complete={}
     for sid,n in candidate.items():
         dest=target_ids[sid]
         if len(shows.get(sid,[]))==1 and n==actual[sid]==shows[sid][0].get("count") and len(dest)==1 and matching[next(iter(dest))]>=2:
             counts["complete_same_number_candidate_identities"]+=1
             counts["complete_same_number_candidate_files"]+=n
+            complete[sid]=next(iter(dest))
         else: counts["candidate_held_files"]+=n
+    if review is not None:counts.update(review(dbs,complete,shows,config))
     return dict(sorted(counts.items()))
 
 def main():
