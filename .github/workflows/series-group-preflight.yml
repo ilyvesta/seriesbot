@@ -22,3 +22,9 @@ jobs:
           SERIES_DB: ${{ secrets.SERIES_DB }}
           SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
         run: python tools/series_group_preflight.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-series-group-registry
+          path: series-group-registry.json
+          if-no-files-found: error
+          retention-days: 7

@@ -11,6 +11,7 @@ from series_catalog import _parse_series_text
 from series_parse import VIDEO_EXTS
 from alias_integrity import analyze,MAX_ALIASES,ACTIVE_KEY
 from parser_catalogue_audit import audit
+from series_group_evidence import check_file,entry,manifest,digest,validate_manifest
 
 MAX_GROUP=50
 MAX_CANDIDATES=3000
@@ -24,23 +25,8 @@ def by_sid(dbs,coll,field,keys,projection=None):
             out[d[field]].append(d)
     return out
 
-def check_file(d,s,t,cfg):
-    if any(d.get(k) for k in ('manual_title','adopted','special','part','absolute')):return 'protected_file'
-    if d.get('sid')!=s['_id'] or d.get('show')!=s.get('title') or d.get('year')!=s.get('year'):return 'source_file_identity_disagreement'
-    ext=str(d.get('ext') or '').casefold();name=d.get('name') or ''
-    if ext not in VIDEO_EXTS or name.rsplit('.',1)[-1].casefold()!=ext:return 'filename_extension_disagreement'
-    if d.get('kind')!='episode' or len(d.get('episodes') or [])!=1:return 'pack_or_non_single_episode'
-    parse=lambda text:_parse_series_text(text,cfg.get('custom_promos') or [],rules=cfg.get('parser_rules'))
-    p=parse(name);num=(d.get('season',0),tuple(d.get('episodes') or ()),d.get('kind'))
-    if normalize(p.show)!=normalize(t.get('title')) or (p.season,p.episodes,p.kind)!=num or p.special or p.part or p.absolute:return 'filename_or_number_disagreement'
-    if p.year is not None and p.year!=t.get('year') or s.get('year')!=t.get('year') and p.year!=t.get('year'):return 'year_disagreement'
-    for line in (d.get('caption') or '').splitlines():
-        c=parse(line)
-        if c.kind in ('episode','pack') and c.show and (normalize(c.show)!=normalize(t.get('title')) or (c.season,c.episodes,c.kind)!=num or c.year is not None and c.year!=t.get('year')):
-            return 'caption_disagreement'
-    return None
 
-def validate(dbs,complete,shows,cfg):
+def validate(dbs,complete,shows,cfg,registry=None):
     counts=Counter()
     if len(complete)>MAX_CANDIDATES:raise RuntimeError('Candidate review bound exceeded')
     source_ids=set(complete);all_ids=source_ids|set(complete.values())
@@ -85,6 +71,7 @@ def validate(dbs,complete,shows,cfg):
             else:
                 counts['review_groups_passing_read_only_checks']+=1
                 counts['review_files_passing_read_only_checks']+=len(rows)
+                if registry is not None:registry.append(entry(docs[0],targets[0],rows))
         print('Second-pass groups checked:',counts['review_groups_checked'],flush=True)
     counts['catalogue_writes']=0
     return counts
@@ -94,7 +81,13 @@ def main():
     try:
         for key,db in [('SERIES_MONGO_URI','SERIES_DB'),('SERIES_MONGO_URI_2','SERIES_DB_2')]:
             clients.append((MongoClient(os.environ[key],serverSelectionTimeoutMS=15000,timeoutMS=90000),os.environ.get(db) or os.environ.get('SERIES_DB') or 'seriesbot'))
-        result=audit([c[n] for c,n in clients],review=validate)
+        registry=[]
+        result=audit([c[n] for c,n in clients],review=lambda dbs,complete,shows,cfg:validate(dbs,complete,shows,cfg,registry))
+        obj=manifest(registry);validate_manifest(obj)
+        Path("series-group-registry.json").write_text(json.dumps(obj,sort_keys=True,separators=(",",":"))+"\n",encoding="utf-8")
+        print("SERIES_GROUP_REGISTRY_DIGEST",digest(obj),flush=True)
+        for start in range(0,len(registry),10):
+            print("SERIES_GROUP_REGISTRY_CHUNK",json.dumps(obj["groups"][start:start+10],separators=(",",":")),flush=True)
         print('SERIES_GROUP_PREFLIGHT',json.dumps(result),flush=True)
     except Exception as exc:
         print('Group review stopped:',type(exc).__name__,flush=True)
