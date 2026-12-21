@@ -49,3 +49,21 @@ class WiderParserAuditTests(unittest.TestCase):
         self.assertEqual((p.show,p.year,p.season,p.episodes),("MST3K",None,0,(1,)))
         self.assertEqual(p.ep_title,"Invaders from the Deep (1981)")
         self.assertEqual(parse_series("S00E01_Championsheeps_The_Relay_720p_AMZN_WEB_DL_x265_Ghost.mkv").hint,"episode_title_only")
+
+    def test_mst3k_regular_episode_film_year_is_not_show_year(self):
+        for raw,season,episode in [
+            ('MST3K S07E06 Laserblast (1978).mp4',7,6),
+            ('MST3K S02E06 Ring of Terror (1961).mp4',2,6),
+            ('MST3K S09E02 The Phantom Planet (1961).mp4',9,2),
+            ('MST3K S10E09 Hamlet (1961).mp4',10,9),
+            ('MST3K S13E01 Example (1997).mp4',13,1),
+        ]:
+            with self.subTest(raw=raw):
+                p=parse_series(raw)
+                self.assertEqual((p.show,p.year,p.season,p.episodes),('MST3K',None,season,(episode,)))
+                self.assertIn('mst3k_episode_film_year',p.rule_hits)
+                self.assertIn('parent_required',p.rule_hits)
+        p=parse_series('MST3K The Return S01E01 Example (2017).mp4')
+        self.assertNotIn('mst3k_episode_film_year',p.rule_hits)
+        p=parse_series('Example S07E06 Laserblast (1978).mp4')
+        self.assertNotIn('mst3k_episode_film_year',p.rule_hits)

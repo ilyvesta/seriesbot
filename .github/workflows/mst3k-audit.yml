@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [series-digest-mst3k-20261221]
-    paths: ['.github/workflows/mst3k-audit.yml','tools/mst3k_audit.py']
+    paths: ['.github/workflows/mst3k-audit.yml','tools/mst3k_audit.py','layouts175.py']
 permissions:
   contents: read
 jobs:

@@ -16,7 +16,7 @@ NEW_RULES = frozenset({'numbered_eng_sub','fanszz_double','thai_finale','episode
 # These are safe for moving numbering only in the precise layouts below.
 SKIP_RULES = NEW_RULES - {'contextual_promo','episode_title_family','wwf_dated_export','video_dimensions','mst3k_episode_film_year'}
 PATTERN = r'(?i)(?:^\d{1,4}[ ._-]+ENG[ ._-]*SUB|^\[\w+\]\s*E\d+\s+E\d+|@THLakorn|^Bob[ ._-]+Ross[ ._-]+|Class[ ._-]+of[ ._-]+the[ ._-]+Titans|Red[ ._-]+Shoe[ ._-]+Diaries|Ozark|Bandish[ ._-]+Bandits|Hamish[ ._-]+Macbeth|(?:My[ ._-]+Family|There[ ._-]+She[ ._-]+Goes|Our[ ._-]+Girl)|English[ ._-]+subtitles[ ._-]+Advance|^Watch[ ._-]+Latest|^Weekly[ ._-]+Reliv|^Latest[ ._-]+|^Video[ ._-]+|Lordshiptv|drakor[._ ]id|\bS\d+E\d+[a-d](?=[ ._-])|\bS\d+E\d+(?:2160|1080|720|540|480|360)p|\b(?:Dragon[ ._-]+Ball[ ._-]+Z|Running[ ._-]+Man|Monster|Black[ ._-]+Bullet)[ ._-]+\d+|^YEMIN\d+|Itou[ ._-]+Junji|^@ADrama_Lovers[._ -]+EP\d+|\d+[ ._-]+of[ ._-]+\d+|^\[ΛV\]|^\[MV\]|^\w{1,20}[._ -]+hls[-_]\d+|^IMG[_-]\d+|^video[_-]\d{4}-\d{2}-\d{2}|^\[TH\]|\bE\d+\.?(?:END|FINALE)\b)'
-PATTERN += r'|^MST3K[ ._-]+S00E\d{1,4}[ ._-]+|^WWF[ ._-]+Monday[ ._-]+Night[ ._-]+Raw[ ._-]+[0-9]{2}[ ._-]+[0-9]{2}[ ._-]+[0-9]{2}|[ ._-]Season[ ._-]+\d{1,2}[ ._-]+Episode[ ._-]+\d{1,4}[ ._-]+S\d{1,2}E\d{1,4}|^Copy[ ._-]+of[ ._-]+|^None[ ._-]+WWE[ ._-]+|^Chutti[ ._-]+TVDRAGON[ ._-]+BALL[ ._-]+Z|^@ADrama_Lovers[ ._-]+S\d{1,2}EP?\d{1,4}[ ._-]+D[ ._-]+P[ ._-]+2021|(?:1920|1440|1280|3840)[ ._-]*[x×][ ._-]*(?:1080|720|2160)(?=[ ._-])'
+PATTERN += r'|^MST3K[ ._-]+S\d{1,2}E\d{1,4}[ ._-]+|^WWF[ ._-]+Monday[ ._-]+Night[ ._-]+Raw[ ._-]+[0-9]{2}[ ._-]+[0-9]{2}[ ._-]+[0-9]{2}|[ ._-]Season[ ._-]+\d{1,2}[ ._-]+Episode[ ._-]+\d{1,4}[ ._-]+S\d{1,2}E\d{1,4}|^Copy[ ._-]+of[ ._-]+|^None[ ._-]+WWE[ ._-]+|^Chutti[ ._-]+TVDRAGON[ ._-]+BALL[ ._-]+Z|^@ADrama_Lovers[ ._-]+S\d{1,2}EP?\d{1,4}[ ._-]+D[ ._-]+P[ ._-]+2021|(?:1920|1440|1280|3840)[ ._-]*[x×][ ._-]*(?:1080|720|2160)(?=[ ._-])'
 PATTERN += r'|^Toonworld4all[ ._-]+|^Tamil[ ._-]+Cartoons[ ._-]+Rare[ ._-]+|^Chutti[ ._-]+TV[ ._-]+|^@Irfan[ ._-]+Ali[ ._-]+786[ ._-]+|Netflix[ ._-]+seriesbu|@Fanszz(?:EX)?\s+CV|~\s*(?:CV|CheekY)\s*~'
 
 @dataclass(frozen=True)
@@ -55,11 +55,11 @@ def parse_layout(name):
         if not t or len(t)>110 or not re.search(r'[^\W\d_]',t): return None
         if not eps or any(not 0<=e<=9999 for e in eps): return None
         return Layout(t,int(season),tuple(eps),rule,year=kw.pop('year',y),**kw)
-    # This exact MST3K special layout contains the featured film's release
+    # This exact MST3K episode layout contains the featured film's release
     # year after its episode title. It is not the television show's year.
-    m=re.fullmatch(r'(?i)MST3K[ ._-]+S00E(\d{1,4})[ ._-]+(.+?)\s*\((?:19|20)\d{2}\)',s)
-    if m:
-        return out('MST3K',0,[int(m[1])],'mst3k_episode_film_year',require_parent=True,ep_title=clean(s[m.start(2):]))
+    m=re.fullmatch(r'(?i)MST3K[ ._-]+S(\d{1,2})E(\d{1,4})[ ._-]+(.+?)\s*\((?:19|20)\d{2}\)',s)
+    if m and 0<=int(m[1])<=13 and (int(m[2])>0 or int(m[1])==0):
+        return out('MST3K',int(m[1]),[int(m[2])],'mst3k_episode_film_year',require_parent=True,ep_title=clean(s[m.start(3):]))
     # Duplicate season/episode labels in an observed television export.
     # Require the two explicit labels to agree; the words between them are
     # metadata, not a second show identity.
