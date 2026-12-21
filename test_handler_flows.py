@@ -198,3 +198,21 @@ class HandlerFlows(unittest.IsolatedAsyncioTestCase):
         state={"series_card":True,"card_sid":sid,"card_photo":"cached"}
         self.assertFalse(_card_edit_intent(state,"season",f"{sid}:1",SeriesCard("Hidden",None,sid),msg.photo))
         self.assertFalse(_card_edit_intent(state,"show",other,SeriesCard("Other","image",other),msg.photo))
+
+class DigestAliasTests(unittest.IsolatedAsyncioTestCase):
+    async def test_digest_and_seriesdigest_share_admin_panel(self):
+        from handlers import ADMIN_CMDS,on_admin_cmd
+        self.assertIn('digest',ADMIN_CMDS)
+        self.assertIn('seriesdigest',ADMIN_CMDS)
+        for cmd in ('digest','seriesdigest'):
+            ctx=N(is_admin=lambda uid:uid==1,settings=AsyncMock(return_value={}))
+            msg=N(command=[cmd],from_user=N(id=1),reply_text=AsyncMock())
+            with patch('ui.series_digest_settings_screen',return_value=('Digest control panel',[])):
+                await on_admin_cmd(ctx,None,msg)
+                msg.reply_text.assert_awaited_once()
+                self.assertEqual(msg.reply_text.await_args.args[0],'Digest control panel')
+        ctx=N(is_admin=lambda uid:False,settings=AsyncMock())
+        msg=N(command=['digest'],from_user=N(id=2),reply_text=AsyncMock())
+        await on_admin_cmd(ctx,None,msg)
+        msg.reply_text.assert_not_awaited()
+        ctx.settings.assert_not_awaited()

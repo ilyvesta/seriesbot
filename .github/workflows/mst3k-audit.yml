@@ -1,0 +1,25 @@
+name: MST3K focused identity audit (read only)
+on:
+  workflow_dispatch:
+  push:
+    branches: [series-digest-mst3k-20261221]
+    paths: ['.github/workflows/mst3k-audit.yml','tools/mst3k_audit.py']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Bounded exact title and episode evidence review
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+        run: python tools/mst3k_audit.py
