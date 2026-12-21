@@ -298,7 +298,7 @@ def settings_screen(s: dict, info: dict | None = None) -> tuple[str, Rows]:
              f"Protect content: {'on' if s['protect'] else 'off'}  (no forwarding)", "",
              "<b>Shows</b>",
              f"Curated Discover lists: {len(curated)} list(s) · {curated_shows} show(s)  ·  /curated",
-             f"Daily updates (1 PM Lagos): {d_on}  ·  channel: {escape(str(d_ch))}  ·  manual shows: {len(d_shows)}  ·  /seriesdigest", "",
+             f"Daily updates (1 PM Lagos): {d_on}  ·  channel: {escape(str(d_ch))}  ·  manual shows: {len(d_shows)}  ·  /digest", "",
              "<b>Groups and joining</b>",
              f"Answer in groups: {'on' if s.get('groups', True) else 'off'}  ·  /groupsettings",
              f"Force-join: {f'{len(fs)} channel(s)' if fs else 'off'}  ·  /forcesub list",

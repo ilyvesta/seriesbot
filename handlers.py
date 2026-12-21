@@ -42,7 +42,7 @@ def _spawn(coro) -> None:
 
 HTML = ParseMode.HTML
 GROUPS = (ChatType.GROUP, ChatType.SUPERGROUP)
-ADMIN_CMDS = ["compactdb", "mediaaudit", "metadata", "perf", "lockstatus", "lockrecover", "indexretry", "anime", "setseries", "setseriesgroup", "setfilmbot", "setseriespicks", "curated", "groupsettings", "donorsettings", "delreq", "setsummary", "seriesdigest", "setseriesupdatechannel", "digestshows", "purgeseries", "stats", "forcesub", "settings", "index", "indexstop", "requests", "misses", "alias", "ban",
+ADMIN_CMDS = ["compactdb", "mediaaudit", "metadata", "perf", "lockstatus", "lockrecover", "indexretry", "anime", "setseries", "setseriesgroup", "setfilmbot", "setseriespicks", "curated", "groupsettings", "donorsettings", "delreq", "setsummary", "digest", "seriesdigest", "setseriesupdatechannel", "digestshows", "purgeseries", "stats", "forcesub", "settings", "index", "indexstop", "requests", "misses", "alias", "ban",
               "unban", "dedupe", "skipped", "picks", "customize", "setwelcome", "setabout", "sethelp", "setimage",
               "clearimage", "setlinks", "clearlinks", "setfooter", "setpicks", "preview", "reparse", "reparsefind", "mergeshows", "dedupeseries", "dedupewhy", "rebuildshows", "seriesaudit", "catalogueaudit", "episodepreview", "aliascheck", "aliasremove", "shortshows", "allowshort", "identities", "repair", "showinfo", "renameshow", "locktitle", "parserrules", "linkmovie", "mergeshow", "addpromo", "delpromo", "promos", "stopreparse", "stopmergeshows",
               "donor", "setdonate", "setcontact", "audioline", "catchup", "adopt", "images", "survey", "audit", "series_skipped", "skipsearch", "skipinfo", "reclassify", "filmreview", "skippedexport", "fixpromoshows", "fixtitles", "dbsize", "skipruns", "skipclear", "dbswitch", "singleshows", "wwemerge", "autoruns"]
@@ -3881,7 +3881,7 @@ async def on_admin_cmd(ctx: Ctx, client, m) -> None:
             cur = (await ctx.settings())["summary_time"]
             await say(f"Daily summary: {cur + ' Lagos time' if cur else 'off'}. Change it with "
                       "<code>/setsummary 08:00</code> or <code>/setsummary off</code>.")
-    elif cmd == "seriesdigest":
+    elif cmd in ("digest", "seriesdigest"):
         t, rows = ui.series_digest_settings_screen(await ctx.settings())
         await say(t, rows)
     elif cmd == "digestshows":
