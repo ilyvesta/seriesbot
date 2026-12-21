@@ -54,6 +54,7 @@ PATTERNS = {
 HELP = '''<b>Catalogue repair (v17.6)</b>
 /repair fragments — preview frozen number-preserving corrections
 /repair mst3k — preview original-series feature-year corrections
+/repair groups preview BATCH — verified whole-series groups, no episode renumbering
 /repair fragments status · review PAGE · apply TOKEN · resume · discard
 /repair all — quarantine unsafe aliases then repair known patterns and affected shows
 /repair aliases — read-only alias integrity summary
@@ -949,7 +950,7 @@ async def command(ctx, uid, args, say, spawn, client=None):
     if not getattr(ctx,'series_catalog',None): return await say('Series catalogue is not connected.')
     if not args: return await say(HELP)
     mode=args[0].lower(); arg=' '.join(args[1:]).strip()
-    if mode in ('fragments','mst3k'):
+    if mode in ('fragments','mst3k','groups'):
         from fragment_repair import command as fragments
         return await fragments(ctx,uid,arg,say,spawn,kind=mode)
     if mode=='stop':
