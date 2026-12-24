@@ -23,7 +23,8 @@ from schedule_identity import expand_bindings
 import aiohttp
 from digest_v18 import collection
 
-async def main(apply=False):
+async def main(apply=False,anime_only=False):
+    cache_key="anime_schedule" if anime_only else "schedule"
     clients=[AsyncMongoClient(os.environ[k],serverSelectionTimeoutMS=15000,socketTimeoutMS=60000)
              for k in ("SERIES_MONGO_URI","SERIES_MONGO_URI_2")]
     dbs=[c[os.getenv(k) or os.getenv("SERIES_DB") or "seriesbot"] for c,k in zip(clients,("SERIES_DB","SERIES_DB_2"))]
@@ -35,10 +36,10 @@ async def main(apply=False):
         reg=registry()
         if not reg:raise RuntimeError("Verified metadata seed unavailable")
         pinned=[]
-        for item in get_digest_shows(settings):
+        for item in ([{"sid":sid} for sid,c in (settings.get("anime_announcements") or {}).items() if c.get("enabled")] if anime_only else get_digest_shows(settings)):
             sid=await cat.resolve_alias(item["sid"])
             if sid in reg:pinned.append(reg[sid]["tmdb"])
-        data=await fetch_schedule(pinned=pinned)
+        data=await fetch_schedule(pinned=pinned,anime_only=anime_only)
         if not data.get("shows") or not any(s["episodes"] for s in data["shows"]):
             raise RuntimeError("Empty schedule; previous cache retained")
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
@@ -47,7 +48,7 @@ async def main(apply=False):
             data["request_count"]+=api.calls
         data["availability"]=await catalogue_status(ctx,data)
         data["reconciled_at"]=local_now().timestamp()
-        encoded=BSON.encode({"_id":"schedule","data":data})
+        encoded=BSON.encode({"_id":cache_key,"data":data})
         if len(encoded)>1_000_000:raise RuntimeError("Schedule cache exceeds 1 MB budget")
         counts=Counter(r["status"] for r in data["availability"])
         summary={"shows":len(data["shows"]),"episodes":len(data["availability"]),"statuses":dict(counts),
@@ -58,10 +59,10 @@ async def main(apply=False):
         if apply:
             col=collection(ctx)
             # Abort if an older prototype created an independent cache on the first cluster.
-            if await dbs[0]["series_digest_control"].find_one({"_id":"schedule"},{"_id":1}):
+            if await dbs[0]["series_digest_control"].find_one({"_id":cache_key},{"_id":1}):
                 raise RuntimeError("Conflicting primary cache; review before publishing")
-            await col.update_one({"_id":"schedule"},{"$set":{"data":data}},upsert=True)
-            actual=await col.find_one({"_id":"schedule"})
+            await col.update_one({"_id":cache_key},{"$set":{"data":data}},upsert=True)
+            actual=await col.find_one({"_id":cache_key})
             if not actual or actual["data"]!=data:raise RuntimeError("Schedule cache readback mismatch")
             summary["cache_written"]=True
         # Exercise the deployed draft builder with the freshly reconciled cache.
@@ -73,7 +74,7 @@ async def main(apply=False):
         ctx.store.settings=get_settings
         until=local_now().timestamp()
         since=float(settings.get("series_digest_last_cutoff") or until-86400)
-        if since<until:
+        if not anime_only and since<until:
             with patch("digest_v18.snapshot",AsyncMock(return_value=data)):
                 draft=await build_digest_draft(ctx,since,until)
             entries=[draft["entries"][sid] for sid in draft["order"]]
@@ -89,4 +90,6 @@ async def main(apply=False):
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--apply",action="store_true")
-    asyncio.run(main(parser.parse_args().apply))
+    parser.add_argument("--anime",action="store_true")
+    args=parser.parse_args()
+    asyncio.run(main(args.apply,args.anime))

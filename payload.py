@@ -54,3 +54,21 @@ def decode_anime(value: str | None) -> tuple[str, int, int] | None:
         return None
     m = re.fullmatch(r"ae_([0-9a-f]{12})_(0|[1-9][0-9]{0,4})_([1-9][0-9]{0,5})", value)
     return (m[1], int(m[2]), int(m[3])) if m else None
+
+def encode_anime_range(sid, season, first, last):
+    encode_anime(sid, season, first)
+    encode_anime(sid, season, last)
+    if first>=last or last-first>=500:
+        raise ValueError("Choose a range of 2–500 episodes.")
+    return f"ar_{sid}_{season}_{first}_{last}"
+
+
+def decode_anime_range(value):
+    import re
+    if not isinstance(value,str) or len(value)>MAX_PAYLOAD: return None
+    m=re.fullmatch(r"ar_([a-f0-9]{12})_(0|[1-9][0-9]{0,4})_([1-9][0-9]{0,5})_([1-9][0-9]{0,5})",value)
+    if not m:return None
+    sid,season,first,last=m[1],int(m[2]),int(m[3]),int(m[4])
+    try:encode_anime_range(sid,season,first,last)
+    except ValueError:return None
+    return sid,season,first,last

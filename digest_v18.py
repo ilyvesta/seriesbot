@@ -21,8 +21,9 @@ def collection(ctx):
     # Stable physical home, independent of the federation active write target.
     return (db.secondary if isinstance(db,FederatedDB) else db)["series_digest_control"]
 
-async def snapshot(ctx):
-    row=await collection(ctx).find_one({"_id":"schedule"}) or {}
+async def snapshot(ctx, key="schedule"):
+    if key not in ("schedule","anime_schedule"): raise ValueError("Unknown schedule cache.")
+    row=await collection(ctx).find_one({"_id":key}) or {}
     data=row.get("data") or {}
     if data.get("schema")!=1 or not 0<=time.time()-float(data.get("fetched_at",0))<=MAX_AGE:return {}
     shows=[s for s in data.get("shows",[]) if relevant(s)]
@@ -231,6 +232,9 @@ async def schedule_loop(ctx,client):
             if s.get("series_schedule_enabled",True):
                 data=await snapshot(ctx)
                 if data:await briefing(ctx,client,data)
+            from anime import daily_anime_briefing
+            anime_data=await snapshot(ctx,"anime_schedule")
+            if anime_data:await daily_anime_briefing(ctx,client,anime_data)
         except Exception:log.warning("Release schedule refresh/briefing unavailable",exc_info=True)
         await asyncio.sleep(870)
 

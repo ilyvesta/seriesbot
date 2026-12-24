@@ -111,7 +111,12 @@ class TMDB:
                 await asyncio.sleep(delay)
         raise RuntimeError("TMDB refresh failed")
 
-async def discover(api,now=None,pinned=()):
+def is_anime(row):
+    genres=set(row.get("genre_ids") or [g.get("id") for g in row.get("genres",[]) if isinstance(g,dict)])
+    return 16 in genres and (row.get("original_language")=="ja" or "JP" in (row.get("origin_country") or [])) and not row.get("adult")
+
+
+async def discover(api,now=None,pinned=(),anime_only=False):
     today=local_now(now).date(); start=today-timedelta(days=LOOKBACK); end=today+timedelta(days=LOOKAHEAD)
     candidates={}; trends={}; trending_rows={}
     pinned_ids=list(dict.fromkeys(x for x in pinned if type(x) is int and x>0))[:40]
@@ -120,26 +125,31 @@ async def discover(api,now=None,pinned=()):
         for i,r in enumerate(data.get("results",[]),1):
             if type(r.get("id")) is int and not r.get("adult"):
                 trends.setdefault(r["id"],{})[window]=i
-                if relevant(r):trending_rows[r["id"]]=r
-    for page in range(1,MAX_PAGES+1):
+                if relevant(r) and (not anime_only or is_anime(r)):trending_rows[r["id"]]=r
+    for page in range(1,(3 if anime_only else MAX_PAGES)+1):
         data=await api.get("discover/tv",{"air_date.gte":start.isoformat(),"air_date.lte":end.isoformat(),
-                    "sort_by":"popularity.desc","include_adult":"false","timezone":"Africa/Lagos","with_genres":"|".join(map(str,sorted(SCRIPTED))),"page":page})
+                    "sort_by":"popularity.desc","include_adult":"false","timezone":"Africa/Lagos","with_genres":"16" if anime_only else "|".join(map(str,sorted(SCRIPTED))),"page":page,**({"with_origin_country":"JP"} if anime_only else {})})
         for r in data.get("results",[]):
-            if type(r.get("id")) is int and r["id"]>0 and not r.get("adult") and relevant(r):candidates[r["id"]]=r
+            if type(r.get("id")) is int and r["id"]>0 and not r.get("adult") and relevant(r) and (not anime_only or is_anime(r)):candidates[r["id"]]=r
         if page>=int(data.get("total_pages") or 1):break
     # Explicitly tracked productions are checked even outside the discovery pages.
     ids=list(pinned_ids)
     # The exceptions can be absent from scripted discover results.
-    for title in ("The Graham Norton Show","Saturday Night Live"):
+    for title in (() if anime_only else ("The Graham Norton Show","Saturday Night Live")):
         found=await api.get("search/tv",{"query":title,"include_adult":"false"})
         match=next((r for r in found.get("results",[]) if str(r.get("name","")).casefold()==title.casefold() and type(r.get("id")) is int),None)
         if match and match["id"] not in ids:ids.append(match["id"])
-    ids += [tid for tid in sorted(trending_rows,key=lambda tid:(min(trends[tid].values()),-popularity(trending_rows[tid]),tid)) if tid not in ids][:30]
-    ids+= [r["id"] for r in sorted(candidates.values(),key=lambda r:(-popularity(r),r["id"])) if r["id"] not in ids]
-    ids=ids[:MAX_SHOWS]
+    if anime_only:
+        # Prioritize date-constrained discovery rather than older trending anime.
+        ids += [r["id"] for r in sorted(candidates.values(),key=lambda r:(-popularity(r),r["id"])) if r["id"] not in ids]
+        ids += [tid for tid in sorted(trending_rows,key=lambda tid:(-popularity(trending_rows[tid]),tid)) if tid not in ids]
+    else:
+        ids += [tid for tid in sorted(trending_rows,key=lambda tid:(min(trends[tid].values()),-popularity(trending_rows[tid]),tid)) if tid not in ids][:30]
+        ids+= [r["id"] for r in sorted(candidates.values(),key=lambda r:(-popularity(r),r["id"])) if r["id"] not in ids]
+    ids=ids[:60 if anime_only else MAX_SHOWS]
     async def details(tid):
         d=await api.get("tv/"+str(tid))
-        if d.get("id")!=tid or d.get("adult") or not relevant(d):return None
+        if d.get("id")!=tid or d.get("adult") or not relevant(d) or (anime_only and not is_anime(d)):return None
         season_ids=set()
         for k in ("last_episode_to_air","next_episode_to_air"):
             e=d.get(k) or {}; sn=e.get("season_number")
@@ -156,7 +166,7 @@ async def discover(api,now=None,pinned=()):
         return {"tmdb":tid,"title":str(d.get("name") or "")[:150],"first_air_date":d.get("first_air_date"),
                 "popularity":popularity(d),"votes":int(d.get("vote_count") or 0),
                 "genre_ids":[g["id"] for g in d.get("genres",[]) if "id" in g],"type":d.get("type"),"trending":trends.get(tid,{}),"episodes":episodes,"pinned":tid in pinned_ids,
-                "number_of_seasons":d.get("number_of_seasons"),"number_of_episodes":d.get("number_of_episodes")}
+                "origin_country":d.get("origin_country") or [],"original_language":d.get("original_language"),"number_of_seasons":d.get("number_of_seasons"),"number_of_episodes":d.get("number_of_episodes")}
     rows=[]
     # Batch task creation too; the per-request semaphore limits concurrency.
     for i in range(0,len(ids),8):
@@ -165,11 +175,11 @@ async def discover(api,now=None,pinned=()):
     return {"schema":1,"fetched_at":local_now(now).timestamp(),"start":start.isoformat(),"end":end.isoformat(),
             "shows":sorted(rows,key=priority_key),"source":"TMDB","request_count":api.calls}
 
-async def fetch_schedule(now=None,pinned=(),token=None):
+async def fetch_schedule(now=None,pinned=(),token=None,anime_only=False):
     token=token or os.getenv("TMDB_READ_TOKEN","")
     if not token:raise RuntimeError("TMDB_READ_TOKEN is not configured")
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
-        return await asyncio.wait_for(discover(TMDB(session,token),now,pinned),timeout=240)
+        return await asyncio.wait_for(discover(TMDB(session,token),now,pinned,anime_only=anime_only),timeout=240)
 
 async def catalogue_status(ctx,snapshot,now=None,grace_hours=24):
     """Only an exact verified metadata binding can prove local availability.
