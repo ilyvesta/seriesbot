@@ -233,8 +233,7 @@ def _strip_custom_promos(value: str, promos=()) -> str:
     ext=m.group(1) if m else ""
     if ext: text=text[:-len(ext)]
     # Preserve the exact number-first CDL convention for its own parser.
-    from series_parse import cdl_number
-    if cdl_number(text) is not None: return text+ext
+    if re.match(r'(?i)^\s*CDL[-‐‑–—]\s*(?:S\d+\s*)?E(?=\d|\s|$)',text): return text+ext
     # Some PlanetDizi posts append "telegram" after the uploader handle.
     # Remove that suffix before stripping the uploader token, otherwise the
     # leftover word can interfere with the episode-number parse.
