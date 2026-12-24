@@ -1068,7 +1068,7 @@ def _parse_series_legacy(raw: str, rules=None) -> SeriesParsed:
 # Observed Chinese-drama export: CDL-E01 My Dear Lady.mp4,
 # CDL-S2E01 Well Intended Love.mp4, CDL-E02 Men with Sword S1.mp4.
 # CDL is the uploader only in these anchored, episode-first conventions.
-_CDL_PREFIX = re.compile(r"(?i)^\s*CDL[-‐‑–—]\s*(?:S0*(?P<s>\d{1,2})\s*)?E0*(?P<e>\d{1,4})(?=\s|$)")
+_CDL_PREFIX = re.compile(r"(?i)^\s*CDL(?:[-‐‑–—]\s*|\s+)(?:S0*(?P<s>\d{1,2})\s*)?E0*(?P<e>\d{1,4})(?=\s|\(END\)|$)")
 _CDL_EXT = re.compile(r"(?i)\.(mp4|mkv|avi|webm|mov)$")
 _CDL_TRAILING_SEASON = re.compile(r"(?i)\s+S0*(\d{1,2})\s*$")
 
@@ -1081,6 +1081,7 @@ def cdl_marker(raw: str):
     if not m or not 1 <= int(m['e']) <= 9999:
         return None
     title=stem[m.end():].strip()
+    title=re.sub(r'(?i)^\(END\)\s*','',title)
     season=int(m['s'] or 0)
     tail=_CDL_TRAILING_SEASON.search(title)
     if tail:
@@ -1098,7 +1099,11 @@ def cdl_episode(raw: str):
             or re.search(r"(?i)(?:@|https?://|\b(?:S\d{1,2}[ ._-]*E\d{1,4}|E\d{1,4}|EP\d{1,4}|Episode\s*\d+|Part\s*\d+|Special|OVA|Complete|Batch)\b)",title)
             or _RES_RE.search(title) or re.search(r"(?i)\b(?:x26[45]|hevc|WEB[ ._-]*DL|WEBRip|HDTV|BluRay)\b",title)):
         return None
-    return SeriesParsed(raw=raw,kind='episode',show=canonical_title(_smart_case(title)),
+    year=None
+    ym=re.search(r'\s+(?:\(((?:19|20)\d{2})\)|((?:19|20)\d{2}))$',title)
+    if ym and re.search(r'[^\W\d_]',title[:ym.start()]):
+        year=int(ym[1] or ym[2]);title=title[:ym.start()].strip()
+    return SeriesParsed(raw=raw,kind='episode',show=canonical_title(_smart_case(title)),year=year,
                         season=season,episodes=(episode,),ext=ext,uploader='CDL',
                         explicit=bool(season),rule_hits=('cdl_episode_first',))
 
@@ -1115,7 +1120,7 @@ def parse_series(raw: str, rules=None) -> SeriesParsed:
     ext=raw.rsplit('.',1)[-1].casefold() if '.' in raw else ''
     if ext in NON_INDEXABLE_EXTS and ext not in SUB_EXTS | {"idx"}:
         return SeriesParsed(raw=raw,kind='none',ext=ext.upper(),hint='non_video_file')
-    if re.match(r'(?i)^\s*CDL[-‐‑–—]\s*(?:S\d+\s*)?E(?=\d|\s|$)',raw):
+    if re.match(r'(?i)^\s*CDL(?:[-‐‑–—]\s*|\s+)(?:S\d+\s*)?E(?=\d|\s|$)',raw):
         return cdl_episode(raw) or SeriesParsed(raw=raw,kind='none',ext=ext.upper(),hint='cdl_title_review')
     if opaque(raw):
         return SeriesParsed(raw=raw,kind='none',hint='insufficient_title_information')
