@@ -1,0 +1,42 @@
+name: CDL identity recovery (exact journal reversal)
+on:
+  push:
+    branches: [cdl-recovery-20261224, cdl-recovery-apply-20261224]
+  workflow_dispatch:
+    inputs:
+      approval:
+        description: Exact CDL_RECOVERY_SUMMARY preview digest (blank = read-only)
+        type: string
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: vesta-cdl-recovery
+  cancel-in-progress: false
+jobs:
+  recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m unittest test_cdl_recovery test_group_repair test_fragment_repair test_wider_parser_audit test_uploader_prefix_guards test_release_integration test_anime_discovery_range -v
+      - name: Read-only preview or exact approved recovery
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI || secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI_2 || secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+          APPROVAL: ${{ inputs.approval }}
+        run: |
+          if [ "${GITHUB_REF_NAME}" = "cdl-recovery-apply-20261224" ] && [ -f cdl-approved-digest.txt ]; then
+            APPROVAL="$(cat cdl-approved-digest.txt)"
+          fi
+          if [ -n "$APPROVAL" ]; then
+            python tools/cdl_recovery.py --approve "$APPROVAL"
+          else
+            python tools/cdl_recovery.py
+          fi
