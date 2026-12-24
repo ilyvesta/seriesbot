@@ -9,6 +9,10 @@ class ParserTests(unittest.TestCase):
         for title in ('My Dear Lady','Chef Hua','Season of Love','90\'s Beijing Fantasy','The Heaven Sword And Dragon Saber'):
             for p in (parse_series('CDL-E01 '+title+'.mp4'),_parse_series_text('CDL-E01 '+title+'.mp4',['CDL'])):
                 self.assertEqual((p.kind,p.show,p.season,p.episodes),('episode',title,0,(1,)))
+    def test_explicit_season_and_separator_variants(self):
+        for name,title,season,e in [('CDL-S2E01 Well Intended Love.mp4','Well Intended Love',2,1),('CDL-E02 Men with Sword S1.mp4','Men with Sword',1,2),('CDL‐E14 All The Way To The Sun 2023.mp4','All The Way To The Sun 2023',0,14),('CDL- E07 The Priceless.mp4','The Priceless',0,7)]:
+            p=parse_series(name);self.assertEqual((p.show,p.season,p.episodes),(title,season,(e,)))
+        self.assertEqual(parse_series('CDL-S2E01 Show S1.mp4').kind,'none')
     def test_does_not_guess(self):
         for n in ('CDL-E01.mp4','CDL-E01 E02 Other.mp4','CDL-E01 Show Special.mp4','CDL S01E01.mp4','CDL-E00 Show.mp4','CDL-E01 Show 720p.mp4'):
             self.assertNotEqual(parse_series(n).kind,'episode',n)
