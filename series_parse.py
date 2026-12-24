@@ -1065,6 +1065,30 @@ def _parse_series_legacy(raw: str, rules=None) -> SeriesParsed:
                         part=tr_part, uploader=uploader, rule_hits=tuple(dict.fromkeys(rule_hits)))
 
 
+# Observed Chinese-drama export: CDL-E01 My Dear Lady.mp4.
+# CDL is the uploader only in this anchored, episode-first convention.
+_CDL_PREFIX = re.compile(r"(?i)^\s*CDL-E0*(\d{1,4})(?=\s|$)")
+_CDL_NAME = re.compile(r"(?i)^\s*CDL-E0*(\d{1,4})\s+(.+?)\s*\.(mp4|mkv|avi|webm|mov)$")
+
+def cdl_episode(raw: str):
+    """Exact observed layout; hold ambiguous titles instead of making a CDL identity."""
+    m = _CDL_NAME.fullmatch(raw or '')
+    if not m or not 1 <= int(m[1]) <= 9999:
+        return None
+    title = m[2].strip()
+    if (not 1 <= len(title) <= 110 or not re.search(r"[^\W\d_]",title)
+            or _fold(title) in ('cdl','video','unknown','episode','untitled','file')
+            or re.search(r"(?i)(?:@|https?://|\b(?:S\d{1,2}[ ._-]*E\d{1,4}|E\d{1,4}|EP\d{1,4}|Episode\s*\d+|Part\s*\d+|Special|OVA|Complete|Batch)\b)",title)
+            or _RES_RE.search(title) or re.search(r"(?i)\b(?:x26[45]|hevc|WEB[ ._-]*DL|WEBRip|HDTV|BluRay)\b",title)):
+        return None
+    return SeriesParsed(raw=raw,kind='episode',show=canonical_title(_smart_case(title)),
+                        season=0,episodes=(int(m[1]),),ext=m[3].upper(),uploader='CDL',
+                        rule_hits=('cdl_episode_first',))
+
+def cdl_number(raw: str):
+    m = _CDL_PREFIX.match(raw or '')
+    return int(m[1]) if m and int(m[1])>0 else None
+
 def parse_series(raw: str, rules=None) -> SeriesParsed:
     """Use audited layouts before the legacy parser. Parent-dependent layouts
     are marked and must be corroborated by the catalogue at ingestion/repair."""
@@ -1074,6 +1098,8 @@ def parse_series(raw: str, rules=None) -> SeriesParsed:
     ext=raw.rsplit('.',1)[-1].casefold() if '.' in raw else ''
     if ext in NON_INDEXABLE_EXTS and ext not in SUB_EXTS | {"idx"}:
         return SeriesParsed(raw=raw,kind='none',ext=ext.upper(),hint='non_video_file')
+    if _CDL_PREFIX.match(raw) or re.match(r'(?i)^\s*CDL-E(?=\d|\s|$)',raw):
+        return cdl_episode(raw) or SeriesParsed(raw=raw,kind='none',ext=ext.upper(),hint='cdl_title_review')
     if opaque(raw):
         return SeriesParsed(raw=raw,kind='none',hint='insufficient_title_information')
     if re.match(r'(?i)^Weekly[ ._-]+Reliv[ ._-]+',raw):
@@ -1105,6 +1131,8 @@ def parse_series(raw: str, rules=None) -> SeriesParsed:
             languages=langs,tags=tags,ext=ext,explicit=True,
             rule_hits=(layout.rule,)+(('finale_end',) if layout.rule=='thai_finale' else ())+(('parent_required',) if layout.require_parent else ()))
     parsed=_parse_series_legacy(raw,rules)
+    if _fold(parsed.show) == 'cdl':
+        return SeriesParsed(raw=raw,kind='none',ext=ext.upper(),hint='cdl_title_review')
     if 'video_dimensions' in parsed.rule_hits and not parsed.explicit and (not parsed.episodes or any(e in (1080,720,2160,1920,1440,1280,3840) for e in parsed.episodes)):
         return SeriesParsed(raw=raw,kind='none',ext=ext.upper(),hint='dimensions_not_episode')
     return parsed
