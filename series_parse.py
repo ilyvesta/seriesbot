@@ -1065,29 +1065,46 @@ def _parse_series_legacy(raw: str, rules=None) -> SeriesParsed:
                         part=tr_part, uploader=uploader, rule_hits=tuple(dict.fromkeys(rule_hits)))
 
 
-# Observed Chinese-drama export: CDL-E01 My Dear Lady.mp4.
-# CDL is the uploader only in this anchored, episode-first convention.
-_CDL_PREFIX = re.compile(r"(?i)^\s*CDL-E0*(\d{1,4})(?=\s|$)")
-_CDL_NAME = re.compile(r"(?i)^\s*CDL-E0*(\d{1,4})\s+(.+?)\s*\.(mp4|mkv|avi|webm|mov)$")
+# Observed Chinese-drama export: CDL-E01 My Dear Lady.mp4,
+# CDL-S2E01 Well Intended Love.mp4, CDL-E02 Men with Sword S1.mp4.
+# CDL is the uploader only in these anchored, episode-first conventions.
+_CDL_PREFIX = re.compile(r"(?i)^\s*CDL[-‐‑–—]\s*(?:S0*(?P<s>\d{1,2})\s*)?E0*(?P<e>\d{1,4})(?=\s|$)")
+_CDL_EXT = re.compile(r"(?i)\.(mp4|mkv|avi|webm|mov)$")
+_CDL_TRAILING_SEASON = re.compile(r"(?i)\s+S0*(\d{1,2})\s*$")
+
+def cdl_marker(raw: str):
+    """Return exact explicit season, episode and title tail; never infer a season."""
+    text=(raw or '').strip()
+    ext=_CDL_EXT.search(text)
+    stem=text[:ext.start()] if ext else text
+    m=_CDL_PREFIX.match(stem)
+    if not m or not 1 <= int(m['e']) <= 9999:
+        return None
+    title=stem[m.end():].strip()
+    season=int(m['s'] or 0)
+    tail=_CDL_TRAILING_SEASON.search(title)
+    if tail:
+        if m['s'] and season!=int(tail[1]):return None
+        season=int(tail[1]);title=title[:tail.start()].strip()
+    return season,int(m['e']),title,ext[1].upper() if ext else None
 
 def cdl_episode(raw: str):
     """Exact observed layout; hold ambiguous titles instead of making a CDL identity."""
-    m = _CDL_NAME.fullmatch(raw or '')
-    if not m or not 1 <= int(m[1]) <= 9999:
-        return None
-    title = m[2].strip()
-    if (not 1 <= len(title) <= 110 or not re.search(r"[^\W\d_]",title)
+    marker=cdl_marker(raw)
+    if not marker:return None
+    season,episode,title,ext=marker
+    if (not ext or not 1 <= len(title) <= 110 or not re.search(r"[^\W\d_]",title)
             or _fold(title) in ('cdl','video','unknown','episode','untitled','file')
             or re.search(r"(?i)(?:@|https?://|\b(?:S\d{1,2}[ ._-]*E\d{1,4}|E\d{1,4}|EP\d{1,4}|Episode\s*\d+|Part\s*\d+|Special|OVA|Complete|Batch)\b)",title)
             or _RES_RE.search(title) or re.search(r"(?i)\b(?:x26[45]|hevc|WEB[ ._-]*DL|WEBRip|HDTV|BluRay)\b",title)):
         return None
     return SeriesParsed(raw=raw,kind='episode',show=canonical_title(_smart_case(title)),
-                        season=0,episodes=(int(m[1]),),ext=m[3].upper(),uploader='CDL',
-                        rule_hits=('cdl_episode_first',))
+                        season=season,episodes=(episode,),ext=ext,uploader='CDL',
+                        explicit=bool(season),rule_hits=('cdl_episode_first',))
 
 def cdl_number(raw: str):
-    m = _CDL_PREFIX.match(raw or '')
-    return int(m[1]) if m and int(m[1])>0 else None
+    m=cdl_marker(raw)
+    return m[1] if m else None
 
 def parse_series(raw: str, rules=None) -> SeriesParsed:
     """Use audited layouts before the legacy parser. Parent-dependent layouts
@@ -1098,7 +1115,7 @@ def parse_series(raw: str, rules=None) -> SeriesParsed:
     ext=raw.rsplit('.',1)[-1].casefold() if '.' in raw else ''
     if ext in NON_INDEXABLE_EXTS and ext not in SUB_EXTS | {"idx"}:
         return SeriesParsed(raw=raw,kind='none',ext=ext.upper(),hint='non_video_file')
-    if _CDL_PREFIX.match(raw) or re.match(r'(?i)^\s*CDL-E(?=\d|\s|$)',raw):
+    if re.match(r'(?i)^\s*CDL[-‐‑–—]\s*(?:S\d+\s*)?E(?=\d|\s|$)',raw):
         return cdl_episode(raw) or SeriesParsed(raw=raw,kind='none',ext=ext.upper(),hint='cdl_title_review')
     if opaque(raw):
         return SeriesParsed(raw=raw,kind='none',hint='insufficient_title_information')
