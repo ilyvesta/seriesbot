@@ -144,7 +144,11 @@ async def make_plan(cat,db):
             if len({d['episodes'][0] for _,d in pairs})<2:
                 stats['unarchived_singleton_review']+=len(pairs);continue
             target={'_id':sid,'title':p.show,'year':p.year,'key':core_key(normalize(p.show))}
-        if any(normalize(q.show)!=normalize(target['title']) or q.year!=target.get('year') for q,_ in pairs):
+        if any(q.year!=target.get('year') or
+               (normalize(q.show)!=normalize(target['title']) and not
+                (q.year is not None and len(ex)==1 and same_show(ex[0],target) and
+                 core_key(normalize(q.show))==core_key(normalize(target['title']))))
+               for q,_ in pairs):
             stats['unarchived_title_review']+=len(pairs);continue
         # No dated/undated guessing, even when a new undated ID would be valid.
         key=core_key(normalize(p.show))
