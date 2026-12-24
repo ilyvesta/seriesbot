@@ -1,0 +1,59 @@
+name: Anime discovery and catch-up regression
+on:
+  push:
+    branches: [anime-discovery-catchup-20261224]
+  workflow_dispatch:
+    inputs:
+      apply_cache:
+        description: 'Refresh anime schedule cache only'
+        type: boolean
+        default: false
+  schedule:
+    - cron: '48 6 * * *'
+    - cron: '18 11 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: vesta-anime-schedule
+  cancel-in-progress: false
+jobs:
+  regression:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m unittest test_anime_discovery_range test_anime_details test_anime_automation test_digest_v18 test_digest_curation test_episode_queries test_handler_flows -v
+  discovery:
+    if: github.event_name != 'schedule' || vars.VESTA_SERIES_SCHEDULE_ENABLED != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Refresh or preview isolated anime cache
+        env:
+          TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI || secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI_2 || secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+          APPLY: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.apply_cache && github.ref == 'refs/heads/main') }}
+        run: |
+          if [ "$APPLY" = "true" ]; then
+            python tools/v18_schedule_worker.py --anime --apply
+          else
+            python tools/v18_schedule_worker.py --anime
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anime-schedule-summary
+          path: schedule-preview/summary.json
+          retention-days: 3

@@ -18,7 +18,7 @@ from html import escape
 from anime_details import (DEFAULT_TEMPLATE, FIELDS, AUTO_DELAY, EDIT_DELAY,
                            auto_allowed, update_allowed, plain_caption, render_caption, forward_channel)
 
-from payload import encode_anime, decode_anime
+from payload import encode_anime, decode_anime, encode_anime_range, decode_anime_range
 from ui import Btn, join_screen
 from pyrogram.enums import ChatMemberStatus, ChatType
 
@@ -92,10 +92,46 @@ async def open_episode(ctx, show, uid, sid, season, episode):
     ctx.watch(sent.chat.id, sent.id, (await ctx.settings())["result_ttl_min"])
 
 
+async def range_files(ctx,sid,season,first,last):
+    from series_parse import VIDEO_EXTS
+    files=[f for f in await ctx.series_catalog.show_files(sid,season) if
+           (f.ext or "").casefold() in VIDEO_EXTS and any(first<=n<=last and episode_version(f,n) for n in f.episodes)]
+    present={n for f in files for n in f.episodes if first<=n<=last and episode_version(f,n)}
+    return files,present
+
+
+def announcement_label(doc):
+    return (f"Episodes {doc['episode']:02d}–{doc['range_end']:02d}" if doc.get("range_end")
+            else f"Episode {doc['episode']:02d}")
+
+
+async def open_range(ctx,show,uid,sid,season,first,last,page=0):
+    title=(await ctx.series_catalog.get_show(sid) or {}).get("title")
+    if not title:return await show("That anime show is no longer indexed.")
+    _,present=await range_files(ctx,sid,season,first,last)
+    items=sorted(present); pages=max(1,(len(items)+23)//24)
+    page=max(0,min(page,pages-1))
+    rows=[[Btn(f"Episode {n:02d}",f"ae:rangeep:{n}")] for n in items[page*24:(page+1)*24]]
+    nav=[]
+    if page:nav.append(Btn("‹ Previous",f"ae:rangepage:{page-1}"))
+    if page+1<pages:nav.append(Btn("Next ›",f"ae:rangepage:{page+1}"))
+    if nav:rows.append(nav)
+    rows.append([Btn("Close","ae:close")])
+    text=f"<b>{escape(title)} · {'Season '+str(season) if season else 'Absolute episodes'}</b>\nEpisodes {first}–{last} · {len(items)}/{last-first+1} indexed\nChoose an episode · Page {page+1}/{pages}"
+    sent=await show(text,rows)
+    if sent:
+        now=time.monotonic()
+        ctx.series_sessions={k:v for k,v in ctx.series_sessions.items() if v.get("until",0)>now}
+        if len(ctx.series_sessions)>=400:ctx.series_sessions.pop(next(iter(ctx.series_sessions)))
+        ctx.series_sessions[(sent.chat.id,sent.id)]={"origin":"anime","profile":"anime","owner":uid,"sid":sid,"season":season,"first":first,"last":last,"until":now+1800}
+        ctx.watch(sent.chat.id,sent.id,(await ctx.settings())["result_ttl_min"])
+
+
 async def start(ctx, client, m, payload):
     import handlers
+    span=decode_anime_range(payload)
     target = decode_anime(payload)
-    if not target:
+    if not target and not span:
         await m.reply_text("This anime episode link is invalid. Open the announcement again.")
         return
     if m.chat.type != ChatType.PRIVATE:
@@ -103,6 +139,12 @@ async def start(ctx, client, m, payload):
         return
     if not getattr(ctx,"ready",False) or getattr(ctx,"series_catalog",None) is None:
         await m.reply_text("The catalogue is warming up. Open the announcement again shortly.")
+        return
+    if span:
+        sid,season,first,last=span
+        uid=m.from_user.id; show=handlers.reply_to(m)
+        action={"type":"anime_range","profile":"anime","sid":sid,"season":season,"first":first,"last":last}
+        if not await require_join(ctx,client,uid,show,action):await open_range(ctx,show,uid,*span)
         return
     sid, season, episode = target
     uid = m.from_user.id
@@ -135,7 +177,9 @@ async def require_join(ctx, client, uid, show, action):
 
 
 async def _resume(ctx, client, uid, show, action):
-    if action["type"] == "anime_episode":
+    if action["type"] == "anime_range":
+        await open_range(ctx,show,uid,action["sid"],action["season"],action["first"],action["last"])
+    elif action["type"] == "anime_episode":
         await open_episode(ctx, show, uid, action["sid"], action["season"], action["episode"])
     elif action["type"] == "anime_file":
         import series_handlers
@@ -202,6 +246,22 @@ async def episode_callback(ctx,client,cb,arg):
         await cb.answer("This anime entry expired. Open the announcement again.",show_alert=True); return
     if arg=="close":
         ctx.series_sessions.pop(key,None); await msg.delete(); await cb.answer(); return
+    if "first" in st:
+        sid,season,first,last=(st[k] for k in ("sid","season","first","last"))
+        action={"type":"anime_range","profile":"anime","sid":sid,"season":season,"first":first,"last":last}
+        for prefix in ("rangepage:","rangeep:"):
+            if arg.startswith(prefix) and arg[len(prefix):].isascii() and arg[len(prefix):].isdigit() and len(arg[len(prefix):])<=6:
+                number=int(arg[len(prefix):])
+                if prefix=="rangeep:":
+                    if not first<=number<=last:
+                        await cb.answer("Outside this episode range.",show_alert=True);return
+                    action={"type":"anime_episode","profile":"anime","sid":sid,"season":season,"episode":number}
+                if await require_join(ctx,client,uid,handlers.reply_to(msg),action):
+                    await cb.answer("Join required anime channels first.");return
+                if prefix=="rangeep:":await open_episode(ctx,handlers.reply_to(msg),uid,sid,season,number)
+                else:await open_range(ctx,handlers.edit_of(msg),uid,sid,season,first,last,number)
+                await cb.answer();return
+        await cb.answer("Invalid range action.",show_alert=True);return
     if arg.startswith("page:") and arg[5:].isascii() and arg[5:].isdigit() and len(arg[5:])<=6:
         action={"type":"anime_episode","profile":"anime","sid":st["sid"],"season":st["season"],"episode":st["episode"]}
         if await require_join(ctx,client,uid,handlers.reply_to(msg),action):
@@ -305,9 +365,9 @@ async def remove_config(ctx,sid):
         await ctx.set_setting("anime_announcements",all_cfg)
 
 
-async def _queue(ctx,sid,season,episode,cfg,resolutions,manual=False):
+async def _queue(ctx,sid,season,episode,cfg,resolutions,manual=False,range_end=None):
     channel=cfg["channel"]
-    key=key_for(sid,season,episode,channel)
+    key=key_for(sid,season,episode,channel) if not range_end else hashlib.sha256(f"range:{sid}:{season}:{episode}:{range_end}:{channel}".encode()).hexdigest()[:24]
     coll=_records(ctx)
     # Caller serializes configuration/queue edits. Existing terminal records are never reopened here.
     doc=await get_candidate(ctx,key)
@@ -322,7 +382,8 @@ async def _queue(ctx,sid,season,episode,cfg,resolutions,manual=False):
                 {"$set":{"refresh_due":time.time()+EDIT_DELAY}})
         return key,False
     now=time.time()
-    extra={"auto_due":now+AUTO_DELAY} if not manual and cfg.get("auto_publish") and cfg.get("enabled") else {}
+    extra={"auto_due":now+AUTO_DELAY} if not manual and not range_end and cfg.get("auto_publish") and cfg.get("enabled") else {}
+    if range_end:extra["range_end"]=range_end
     # Same existing cross-database identity reservation as catalogue additions.
     # Only take it when inserting a new record, never while talking to Telegram.
     async with ctx.series_catalog._catalogue_write():
@@ -350,6 +411,19 @@ async def queue_manual(ctx,sid,season,episode):
         return await _queue(ctx,sid,season,episode,cfg,[f.resolution or "unknown" for f in files],True)
 
 
+async def queue_range(ctx,sid,season,first,last):
+    encode_anime_range(sid,season,first,last)
+    async with ctx.anime_lock:
+        cfg=(await configs(ctx)).get(sid)
+        if not cfg or not cfg.get("channel"):raise ValueError("Configure this show's destination first.")
+        files,present=await range_files(ctx,sid,season,first,last)
+        missing=sorted(set(range(first,last+1))-present)
+        if missing:
+            from episode_queries import compact
+            raise ValueError("Range not fully indexed. Missing: "+compact(missing)[:240])
+        return await _queue(ctx,sid,season,first,cfg,[f.resolution or "unknown" for f in files],True,range_end=last)
+
+
 def readiness_issues(ctx,doc,cfg,photo):
     issues=[]
     if not cfg.get("enabled"): issues.append("Announcements are disabled for this show. Enable it in Show settings.")
@@ -364,7 +438,10 @@ async def proposal(ctx,key):
     cfg=(await configs(ctx)).get(doc["sid"],{})
     show=await ctx.series_catalog.get_show(doc["sid"])
     if not show: raise ValueError("The show is no longer indexed.")
-    files=await exact_files(ctx,doc["sid"],doc["season"],doc["episode"])
+    if doc.get("range_end"):
+        files,present=await range_files(ctx,doc["sid"],doc["season"],doc["episode"],doc["range_end"])
+        if len(present)!=doc["range_end"]-doc["episode"]+1:raise ValueError("The catch-up range no longer has complete indexed coverage.")
+    else:files=await exact_files(ctx,doc["sid"],doc["season"],doc["episode"])
     if not files:
         raise ValueError("The exact episode is no longer indexed.")
     from series_parse import VIDEO_EXTS
@@ -372,7 +449,7 @@ async def proposal(ctx,key):
     cap=caption_for(show.get("title") or doc["sid"],doc["season"],doc["episode"],cfg,doc,videos)
     username=(ctx.bot_username or "").lstrip("@")
     if not username: raise ValueError("The bot username is unavailable; reopen the preview after startup.")
-    url=f"https://t.me/{username}?start="+encode_anime(doc["sid"],doc["season"],doc["episode"])
+    url=f"https://t.me/{username}?start="+(encode_anime_range(doc["sid"],doc["season"],doc["episode"],doc["range_end"]) if doc.get("range_end") else encode_anime(doc["sid"],doc["season"],doc["episode"]))
     photo=doc.get("image_override") or cfg.get("image")
     if not photo:
         from series_metadata import match
@@ -406,7 +483,7 @@ async def publish(ctx,client,key,token,automatic=False):
         ctx.anime_sending.add(key)
     mid=None
     try:
-        kwargs={"parse_mode":handlers.HTML,"reply_markup":handlers.kb([[Btn(f"Episode {doc['episode']:02d}",url=url)]])}
+        kwargs={"parse_mode":handlers.HTML,"reply_markup":handlers.kb([[Btn(announcement_label(doc),url=url)]])}
         send=client.send_photo(doc["channel"],photo,caption=cap,**kwargs) if photo else client.send_message(doc["channel"],cap,disable_web_page_preview=True,**kwargs)
         sent=await asyncio.wait_for(send,timeout=40)
         if not getattr(sent,"id",None): raise RuntimeError("Telegram returned no message ID")
@@ -414,7 +491,7 @@ async def publish(ctx,client,key,token,automatic=False):
         r=await _records(ctx).update_one({"_id":_id(key),"status":"review","revision":doc["revision"]},
             {"$set":{"status":"sent","message_id":mid,"sent_at":at,"updated":at,"review_reason":"","published_kind":"photo" if photo else "text",
                      "published_plain":plain_caption(cap),"published_url":url,
-                     **({"refresh_due":at+EDIT_DELAY} if cfg.get("auto_update") and doc.get("caption_override") is None else {})},
+                     **({"refresh_due":at+EDIT_DELAY} if cfg.get("auto_update") and not doc.get("range_end") and doc.get("caption_override") is None else {})},
              "$unset":{"auto_due":""}})
         if not r.matched_count: raise RuntimeError("Publication record changed")
         return mid
@@ -461,10 +538,13 @@ async def move_candidate(ctx,client,key,ref):
         if dest["channel"]==d["channel"]: raise ValueError("Choose a different destination channel.")
         all_cfg=await configs(ctx)
         if d["sid"] not in all_cfg: raise ValueError("That show configuration was removed. Add it again first.")
-        files=await exact_files(ctx,d["sid"],d["season"],d["episode"])
+        if d.get("range_end"):
+            files,present=await range_files(ctx,d["sid"],d["season"],d["episode"],d["range_end"])
+            if len(present)!=d["range_end"]-d["episode"]+1:raise ValueError("Catch-up range no longer fully indexed.")
+        else:files=await exact_files(ctx,d["sid"],d["season"],d["episode"])
         if not files: raise ValueError("The episode is no longer indexed.")
         c={**all_cfg[d["sid"]],**dest,"auto_since":time.time()}
-        new,created=await _queue(ctx,d["sid"],d["season"],d["episode"],c,[f.resolution or "unknown" for f in files],True)
+        new,created=await _queue(ctx,d["sid"],d["season"],d["episode"],c,[f.resolution or "unknown" for f in files],True,range_end=d.get("range_end"))
         if created:
             overrides={k:d[k] for k in ("caption_override","image_override") if k in d}
             if overrides:
@@ -495,15 +575,58 @@ async def verified_release(ctx,doc,data=None):
     from digest_v18 import snapshot
     from release_schedule import local_now, date_value
     from datetime import timedelta
-    if data is None: data=await snapshot(ctx)
-    if not data: return False
+    if data is None: data=[await snapshot(ctx,"anime_schedule"),await snapshot(ctx)]
+    elif isinstance(data,dict):data=[data]
     today=local_now().date()
-    for e in await verified_schedule_rows(ctx,doc["sid"],data):
+    rows=[e for cache in data if cache for e in await verified_schedule_rows(ctx,doc["sid"],cache)]
+    for e in rows:
         day=date_value(e.get("air_date"))
         if (day and today-timedelta(days=7)<=day<=today and
                 (e.get("season"),e.get("episode"))==(doc["season"],doc["episode"])):
             return True
     return False
+
+
+def discovery_briefing(data,now=None):
+    """Rank current releases globally by TMDB popularity, not local indexing."""
+    from release_schedule import is_anime, local_now, date_value, priority_key
+    from datetime import timedelta
+    today=local_now(now).date()
+    avail={(r["tmdb"],r["season"],r["episode"]):r for r in data.get("availability",[])}
+    lines=["<b>Vesta · Anime release briefing</b>","Japanese animation airing within ±7 days · ranked by TMDB popularity. Availability as of refresh; dates are not release times."]
+    for show in sorted(data.get("shows",[]),key=priority_key):
+        if not is_anime(show):continue
+        episodes=[]
+        for e in show.get("episodes",[]):
+            day=date_value(e.get("air_date"))
+            if not day or not today-timedelta(days=7)<=day<=today+timedelta(days=7):continue
+            r=avail.get((show["tmdb"],e["season"],e["episode"]),{})
+            status="indexed" if r.get("status")=="available" else "upcoming" if day>today else "identity review" if not r.get("sid") else "due / awaiting"
+            episodes.append(f"S{e['season']:02d}E{e['episode']:02d} · {day.strftime('%d %b')} · {status}")
+        if not episodes:continue
+        line=f"<b>{escape(show['title'])}</b>\n"+escape(" | ".join(episodes[:4]))
+        if len(episodes)>4:line+=f" · +{len(episodes)-4} more"
+        if len("\n".join(lines))+len(line)>3500:break
+        lines.append(line)
+        if len(lines)>=22:break
+    if len(lines)==2:lines.append("No dated anime releases in the current refresh.")
+    return "\n\n".join(lines)
+
+
+async def daily_anime_briefing(ctx,client,data,now=None):
+    from digest_v18 import collection
+    from pymongo.errors import DuplicateKeyError
+    from release_schedule import local_now
+    now=local_now(now)
+    if now.hour<8 or not data:return
+    if not (await ctx.settings()).get("anime_daily_briefing",True):return
+    col=collection(ctx);key="anime_briefing:"+now.date().isoformat()
+    if await col.find_one({"_id":key}):return
+    try:await col.insert_one({"_id":key,"status":"pending","created":time.time()})
+    except DuplicateKeyError:return
+    from handlers import notify_admins
+    await notify_admins(ctx,client,discovery_briefing(data,now))
+    await col.update_one({"_id":key},{"$set":{"status":"attempted"}})
 
 
 async def upload_briefing(ctx,client,uid):
@@ -512,9 +635,11 @@ async def upload_briefing(ctx,client,uid):
     from release_schedule import local_now, date_value
     from datetime import timedelta
     from series_parse import VIDEO_EXTS
-    data=await snapshot(ctx)
-    if not data:
-        return await _send(ctx,client,uid,"<b>Anime upload briefing</b>\nNo fresh TMDB schedule is available yet. Check again after the scheduled refresh.")
+    anime_data=await snapshot(ctx,"anime_schedule")
+    if anime_data:await _send(ctx,client,uid,discovery_briefing(anime_data))
+    else:await _send(ctx,client,uid,"<b>Anime discovery briefing</b>\nNo fresh anime-specific schedule yet. Check after the external refresh.")
+    data=anime_data or await snapshot(ctx)
+    if not data:return
     today=local_now().date(); missing=[]; upcoming=[]; available=[]; unknown=[]
     for sid,c in (await configs(ctx)).items():
         if not c.get("enabled"): continue
@@ -535,7 +660,7 @@ async def upload_briefing(ctx,client,uid):
             if episode in slots[season]: available.append((day,line))
             elif day>today: upcoming.append((day,line))
             else: missing.append((day,line))
-    lines=["<b>Anime upload briefing</b>","Configured, enabled shows only. TMDB dates are not release times; catalogue presence is checked now."]
+    lines=["<b>Tracked anime upload status</b>","Configured, enabled shows only. TMDB dates are not release times; catalogue presence is checked now."]
     for title,rows in (("Due / awaiting files",missing),("Upcoming episodes",upcoming),("Already indexed",available)):
         lines.append(f"\n<b>{title} ({len(rows)})</b>")
         lines.extend(line for _,line in sorted(rows)[:25])
@@ -613,7 +738,7 @@ async def automation_once(ctx,client):
     coll=_records(ctx)
     if auto:
         from digest_v18 import snapshot
-        data=await snapshot(ctx)
+        data=[await snapshot(ctx,"anime_schedule"),await snapshot(ctx)]
         cursor=coll.find({"record_type":"anime_announcement","sid":{"$in":auto},"status":"pending",
                          "auto_due":{"$lte":now}}).sort("auto_due",1).limit(12)
         for d in [row async for row in cursor]:
@@ -686,6 +811,7 @@ async def show_panel(ctx,client,uid,sid):
           [Btn("Caption template",f"an:template:{sid}"),Btn("Description",f"an:description:{sid}")],
           [Btn("Cour",f"an:cour:{sid}"),Btn("Arc",f"an:arc:{sid}")],
           [Btn("Disable" if c.get("enabled") else "Enable",f"an:toggle:{sid}"),Btn("Queue episode",f"an:manual:{sid}")],
+          [Btn("Catch-up range",f"an:catchup:{sid}")],
           [Btn("Auto-post: "+("On" if c.get("auto_publish") else "Off"),f"an:auto:{sid}"),Btn("Live variants: "+("On" if c.get("auto_update") else "Off"),f"an:live:{sid}")],
           [Btn("Remove configuration",f"an:removeask:{sid}"),Btn("Back","an:home")]]
     await _send(ctx,client,uid,text,rows)
@@ -701,7 +827,7 @@ async def queue_panel(ctx,client,uid,page=0,history=False):
     for d in docs[:10]:
         show=await ctx.series_catalog.get_show(d["sid"])
         title=(show or {}).get("title",d["sid"])
-        rows.append([Btn(f"{d['status'].upper()} · {title[:25]} S{d['season']}E{d['episode']:02d}"[:64],f"an:preview:{d['_id'][6:]}")])
+        rows.append([Btn(f"{d['status'].upper()} · {title[:25]} S{d['season']} {announcement_label(d)}"[:64],f"an:preview:{d['_id'][6:]}")])
     nav=[]; mode="history" if history else "queue"
     if page: nav.append(Btn("‹ Previous",f"an:{mode}:{page-1}"))
     if len(docs)>10: nav.append(Btn("Next ›",f"an:{mode}:{page+1}"))
@@ -740,13 +866,13 @@ async def preview(ctx,client,uid,key):
             if ready: rows.insert(0,[Btn("Send announcement",f"an:send:{key}:{token}")])
             else: summary+="\nNot ready:\n"+"\n".join("• "+escape(issue) for issue in readiness_issues(ctx,d,c,photo))
         if photo:
-            try: await _send(ctx,client,uid,cap,[[Btn(f"Episode {d['episode']:02d}",url=url)]],photo=photo)
+            try: await _send(ctx,client,uid,cap,[[Btn(announcement_label(d),url=url)]],photo=photo)
             except Exception:
                 summary+="\nImage preview failed. Replace the image before sending."
                 rows=[r for r in rows if not any((b.data or "").startswith("an:send:") for b in r)]
-                await _send(ctx,client,uid,cap,[[Btn(f"Episode {d['episode']:02d}",url=url)]])
+                await _send(ctx,client,uid,cap,[[Btn(announcement_label(d),url=url)]])
         else:
-            await _send(ctx,client,uid,cap,[[Btn(f"Episode {d['episode']:02d}",url=url)]])
+            await _send(ctx,client,uid,cap,[[Btn(announcement_label(d),url=url)]])
     except ValueError as exc: summary+="\n"+escape(str(exc))
     await _send(ctx,client,uid,summary,rows)
 
@@ -756,6 +882,7 @@ PROMPTS={"add":"Reply with the show title or its catalogue show ID (12 hexadecim
          "image":"Reply with a Telegram photo (any orientation). Send it as a photo, not a file.","template":"Reply with a plain caption template. Available placeholders: {title}, {season}, {episode}, {episode_line}, {cour}, {arc}, {description}, {quality}, {audio}. Send 'reset' for the default.",
          "cour":"Reply with the cour text, or 'reset' to clear.","arc":"Reply with the arc text, or 'reset' to clear.",
          "description":"Reply with a short description, or 'reset' to clear.","manual":"Reply with stored season and episode separated by a space, e.g. 2 6. Use 0 for an unnumbered/absolute season.",
+         "catchup":"Reply with stored season, first and last episode, e.g. 1 24 68. Use 0 for absolute numbering. A complete indexed range is required.",
          "cap":"Reply with the complete plain-text caption (1024 characters maximum), or 'reset' for the show template.",
          "pic":"Reply with a Telegram photo (any orientation) for this candidate only. Send it as a photo, not a file.",
          "move":"Forward a message from a different destination channel, or reply with its channel ID or @username. This changes the show's destination and queues this episode there; the old candidate is cancelled."}
@@ -813,13 +940,17 @@ async def admin_reply(ctx,client,m):
             bits=text.split()
             if len(bits)!=2 or not all(x.isascii() and x.isdigit() for x in bits): raise ValueError("Send season and episode, e.g. 2 6.")
             target,_=await queue_manual(ctx,target,int(bits[0]),int(bits[1]))
+        elif act=="catchup":
+            bits=text.split()
+            if len(bits)!=3 or not all(x.isascii() and x.isdigit() for x in bits):raise ValueError("Send season, first and last: 1 24 68.")
+            target,_=await queue_range(ctx,target,*map(int,bits))
         elif act=="cap":
             if not text or len(text.encode("utf-16-le"))//2>MAX_CAPTION: raise ValueError("Send 1–1024 caption characters.")
             await edit_candidate(ctx,target,"caption_override",None if text.lower()=="reset" else text)
         elif act=="pic": await edit_candidate(ctx,target,"image_override",image_reference(getattr(m,"photo",None)))
         elif act=="move": target=await move_candidate(ctx,client,target,forwarded if forwarded is not None else text)
         ctx.anime_prompts.pop(key,None)
-        if act in ("manual","cap","pic","move"): await preview(ctx,client,uid,target)
+        if act in ("manual","catchup","cap","pic","move"): await preview(ctx,client,uid,target)
         else: await show_panel(ctx,client,uid,target)
     except ValueError as exc: await m.reply_text(str(exc))
     return True
@@ -836,9 +967,11 @@ async def admin_command(ctx,client,m,args):
         elif args[0]=="queue" and len(args)==1: await queue_panel(ctx,client,uid)
         elif args[0]=="add" and len(args)==2:
             await configure(ctx,client,args[1],{}); await show_panel(ctx,client,uid,args[1])
+        elif args[0]=="catchup" and len(args)==5:
+            key,_=await queue_range(ctx,args[1],*map(int,args[2:])); await preview(ctx,client,uid,key)
         elif args[0]=="history": await queue_panel(ctx,client,uid,history=True)
         elif args[0]=="briefing": await upload_briefing(ctx,client,uid)
-        else: await m.reply_text("/anime — management\n/anime add SID\n/anime queue SID SEASON EPISODE\n/anime queue\n/anime history\n/anime briefing")
+        else: await m.reply_text("/anime — management\n/anime add SID\n/anime queue SID SEASON EPISODE\n/anime queue\n/anime history\n/anime briefing\n/anime catchup SID SEASON FIRST LAST")
     except ValueError as exc: await m.reply_text(str(exc))
 
 

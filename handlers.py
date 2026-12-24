@@ -1270,7 +1270,7 @@ async def cmd_start(ctx: Ctx, client, m) -> None:
         return
     await ctx.track_user(uid)
     arg = m.command[1] if len(m.command) > 1 else ""
-    if arg.startswith("ae_"):
+    if arg.startswith(("ae_","ar_")):
         import anime
         await anime.start(ctx, client, m, arg)
         return

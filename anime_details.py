@@ -54,9 +54,14 @@ def plain_caption(html):
 
 def render_caption(title, season, episode, cfg, candidate, files=()):
     quality, audio = details(files)
-    ep_line = (f"Season {season} · " if season > 1 else "") + f"Episode {episode:02d}"
+    last=candidate.get("range_end")
+    if last:
+        quality=audio=""  # variant lists must not imply uniform availability across a range
+        ep_line=(f"Season {season} · " if season else "")+f"Episodes {episode:02d}–{last:02d}"
+    else:
+        ep_line = (f"Season {season} · " if season > 1 else "") + f"Episode {episode:02d}"
     values = {"title": str(title), "season": str(season) if season else "",
-              "episode": f"{episode:02d}", "episode_line": ep_line,
+              "episode": (f"{episode:02d}–{last:02d}" if last else f"{episode:02d}"), "episode_line": ep_line,
               "cour": cfg.get("cour") or "", "arc": cfg.get("arc") or "",
               "description": cfg.get("description") or "", "quality": quality, "audio": audio}
     if candidate.get("caption_override") is not None:
@@ -91,7 +96,7 @@ def auto_allowed(doc, cfg, now):
 
 def update_allowed(doc, cfg, now):
     return bool(cfg.get("enabled") and cfg.get("auto_update") and cfg.get("channel") == doc.get("channel")
-                and doc.get("status") == "sent" and doc.get("message_id")
+                and doc.get("status") == "sent" and not doc.get("range_end") and doc.get("message_id")
                 and doc.get("published_kind") in ("text", "photo") and doc.get("published_plain")
                 and doc.get("caption_override") is None and doc.get("refresh_due", float("inf")) <= now)
 
