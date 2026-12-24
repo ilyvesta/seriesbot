@@ -1,7 +1,7 @@
 """Shared number-preserving group evidence; no database mutations."""
 import hashlib,json,re
 from normalize import normalize
-from series_catalog import _parse_series_text
+from series_catalog import _parse_series_text, alias_title_is_safe
 from series_parse import VIDEO_EXTS
 
 MAX_GROUP=50
@@ -37,6 +37,7 @@ def validate_manifest(obj):
     return obj['groups']
 
 def check_file(d,s,t,cfg):
+    if not alias_title_is_safe(t.get('title'),cfg.get('custom_promos') or []):return 'unsafe_uploader_destination'
     if any(d.get(k) for k in ('manual_title','adopted','special','part','absolute')):return 'protected_file'
     if d.get('sid')!=s['_id'] or d.get('show')!=s.get('title') or d.get('year')!=s.get('year'):return 'source_file_identity_disagreement'
     ext=str(d.get('ext') or '').casefold();name=d.get('name') or ''
