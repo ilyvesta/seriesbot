@@ -150,7 +150,22 @@ async def make_plan(cat,db):
         key=core_key(normalize(p.show))
         others=[x async for x in cat.shows.find({'key':key},{'_id':1,'title':1,'year':1}).limit(5)]
         if any(x['_id']!=sid for x in others):
-            stats['unarchived_edition_review']+=len(pairs);continue
+            # Explicit year + existing exact identity is safe. For an undated
+            # filename, never pick a dated edition; allow the existing undated
+            # identity only with independent exact title/season evidence.
+            corroborated=bool(len(ex)==1 and same_show(ex[0],target) and p.year is not None)
+            if len(ex)==1 and same_show(ex[0],target) and p.year is None:
+                seasons={q.season for q,_ in pairs};seen=defaultdict(set)
+                async for d in cat.files.find({'sid':sid,'season':{'$in':list(seasons)},'kind':'episode'}).limit(100):
+                    q=parse_series(d.get('name') or '')
+                    if (q.kind=='episode' and normalize(q.show)==normalize(target['title'])
+                        and q.year is None and q.season==d.get('season')
+                        and q.episodes==tuple(d.get('episodes') or ())
+                        and str(d.get('ext') or '').casefold() in VIDEO_EXTS):
+                        seen[q.season].update(q.episodes)
+                corroborated=all(len(seen[season])>=2 for season in seasons)
+            if not corroborated:
+                stats['unarchived_edition_review']+=len(pairs);continue
         shows.setdefault(sid,{k:target[k] for k in ('_id','title','year','key','manual_title') if k in target})
         for _,d in pairs:
             moves.append({'uid':d['_id'],'evidence':digest(selected(d,EVIDENCE+IDENTITY)),
@@ -190,7 +205,9 @@ async def apply(db,cat,approval):
         plan,stats=await make_plan(cat,db)
         summary=public_summary(plan,stats)
         if summary['plan_digest']!=approval:raise ValueError('Live plan changed; run preview again')
-        if not plan['moves']:return summary
+        old_control=await cat.maintenance_state.find_one({'_id':CONTROL}) or {}
+        pending_ids=set(old_control.get('targets',[])) if old_control.get('status')=='applying' else set()
+        if not plan['moves'] and not pending_ids:return summary
         ids=sorted(plan['shows'])
         # Archive exact preimages for the small unjournaled subset; the original
         # journals already contain the complete preimages for the other files.
@@ -200,8 +217,6 @@ async def apply(db,cat,approval):
                 await cat.maintenance_state.update_one({'_id':rid},{'$setOnInsert':{'move':m,'at':time.time()}},upsert=True)
                 saved=await cat.maintenance_state.find_one({'_id':rid})
                 if saved.get('move')!=m:raise RuntimeError('Nonjournal backup differs')
-        old_control=await cat.maintenance_state.find_one({'_id':CONTROL}) or {}
-        pending_ids=set(old_control.get('targets',[])) if old_control.get('status')=='applying' else set()
         all_ids=sorted(set(ids)|pending_ids|{CDL})
         await cat.maintenance_state.update_one({'_id':CONTROL},{'$set':{'status':'applying','digest':approval,'targets':all_ids,'planned':len(plan['moves']),'at':time.time()}},upsert=True)
         # Restore original identity metadata for retired sources; never replace
@@ -231,6 +246,8 @@ async def apply(db,cat,approval):
             moved+=len(batch)
             print('CDL restored files:',moved,flush=True)
         # Also repair counts from any earlier interrupted run.
+        if not await cat.shows.find_one({'_id':CDL},{'_id':1}) and not await cat.files.count_documents({'sid':CDL}):
+            all_ids=[x for x in all_ids if x!=CDL]
         counts=await recount(cat,all_ids)
         retired=False
         if not counts.get(CDL,0) and not await refs(cat,CDL):
