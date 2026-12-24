@@ -11,7 +11,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from pymongo import AsyncMongoClient,UpdateOne
 from multidb import FederatedDB
 from series_catalog import MongoSeriesCatalog,SeriesFile,show_id,duplicate_key,stored_dupe_key
-from series_parse import cdl_episode,cdl_number,VIDEO_EXTS,parse_series
+from series_parse import cdl_episode,cdl_marker,VIDEO_EXTS,parse_series
 from fragment_repair import digest,STATE,PREFIX,refs
 from alias_integrity import ACTIVE_KEY
 from normalize import normalize,core_key
@@ -28,11 +28,12 @@ EVIDENCE=('name','caption','kind','season','episodes','ext','size',*PROTECTED)
 def selected(d,keys):
     return {k:d.get(k) for k in keys}
 def valid_file(d):
-    return (d.get('kind')=='episode' and d.get('season',0)==0 and len(d.get('episodes') or [])==1
+    marker=cdl_marker(d.get('name'))
+    return (marker is not None and d.get('kind')=='episode' and len(d.get('episodes') or [])==1
             and not any(d.get(k) for k in PROTECTED)
             and str(d.get('ext') or '').casefold() in VIDEO_EXTS
             and str(d.get('name') or '').rsplit('.',1)[-1].casefold()==str(d.get('ext') or '').casefold()
-            and cdl_number(d.get('name'))==d['episodes'][0])
+            and (marker[0],marker[1])==(d.get('season',0),d['episodes'][0]))
 def restore_fields(d,show):
     rec=replace(SeriesFile.from_doc(d),sid=show['_id'],show=show['title'],year=show.get('year'))
     return {'sid':rec.sid,'show':rec.show,'year':rec.year,'dupe_key':stored_dupe_key(duplicate_key(rec))}
@@ -245,7 +246,9 @@ async def main(approval=None):
     try:
         dbs=[c[os.getenv(k) or os.getenv('SERIES_DB') or 'seriesbot'] for c,k in zip(clients,('SERIES_DB','SERIES_DB_2'))]
         db=FederatedDB(*dbs);cat=MongoSeriesCatalog(db)
-        if approval:summary=await apply(db,cat,approval)
+        if approval:
+            await db.load_state()
+            summary=await apply(db,cat,approval)
         else:
             plan,stats=await make_plan(cat,db)
             summary=public_summary(plan,stats)
