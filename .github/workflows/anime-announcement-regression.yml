@@ -1,0 +1,25 @@
+name: Anime announcement regression
+on:
+  push:
+    branches: [anime-live-announcements-20261224]
+  pull_request:
+    paths:
+      - anime.py
+      - anime_details.py
+      - app.py
+      - test_anime_details.py
+      - test_anime_automation.py
+      - .github/workflows/anime-announcement-regression.yml
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m unittest test_anime_details test_anime_automation test_handler_flows test_series_metadata test_digest_v18 test_digest_curation test_mst3k_repair test_fragment_repair -v

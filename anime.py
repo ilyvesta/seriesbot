@@ -15,18 +15,18 @@ import string
 import time
 from datetime import datetime, timezone
 from html import escape
+from anime_details import (DEFAULT_TEMPLATE, FIELDS, AUTO_DELAY, EDIT_DELAY,
+                           auto_allowed, update_allowed, plain_caption, render_caption, forward_channel)
 
 from payload import encode_anime, decode_anime
 from ui import Btn, join_screen
 from pyrogram.enums import ChatMemberStatus, ChatType
 
 log = logging.getLogger("seriesbot.anime")
-DEFAULT_TEMPLATE = "{title}\n\n{episode_line}\n\nThe latest episode is now available."
 MAX_SHOWS = 30
 MAX_CAPTION = 1024
 SID_RE = re.compile(r"[0-9a-f]{12}")
 KEY_RE = re.compile(r"[0-9a-f]{24}")
-FIELDS = {"title", "season", "episode", "episode_line", "cour", "arc", "description"}
 
 
 def episode_version(f, episode):
@@ -41,7 +41,8 @@ def episode_version(f, episode):
 def normal_episode(f):
     # Automatic announcements must identify exactly one complete episode.
     episodes=getattr(f,"episodes",())
-    return len(episodes)==1 and episode_version(f,episodes[0])
+    from series_parse import VIDEO_EXTS
+    return len(episodes)==1 and episode_version(f,episodes[0]) and (f.ext or "").casefold() in VIDEO_EXTS
 
 
 def key_for(sid, season, episode, channel):
@@ -262,23 +263,8 @@ def _template_check(template):
     return template
 
 
-def caption_for(title, season, episode, cfg, candidate):
-    # Plain user-supplied templates; escape the finished caption, never interpolate HTML.
-    ep_line=(f"Season {season} · " if season else "")+f"Episode {episode:02d}"
-    values={"title":title,"season":str(season) if season else "","episode":f"{episode:02d}",
-            "episode_line":ep_line,"cour":cfg.get("cour", ""),"arc":cfg.get("arc", ""),"description":cfg.get("description", "")}
-    if candidate.get("caption_override") is not None:
-        text=candidate["caption_override"]
-    else:
-        template=cfg.get("template") or DEFAULT_TEMPLATE
-        text=_template_check(template).format_map(values)
-        if not cfg.get("template"):
-            extra=[v for v in (values["cour"],values["arc"],values["description"]) if v]
-            if extra: text += "\n\n"+"\n".join(extra)
-    text=text.strip()
-    if not text or len(text.encode("utf-16-le"))//2>MAX_CAPTION:
-        raise ValueError("Caption must contain 1–1024 Telegram characters. Shorten the template or edit the caption.")
-    return escape(text)
+def caption_for(title, season, episode, cfg, candidate, files=()):
+    return render_caption(title, season, episode, cfg, candidate, files)
 
 
 async def configure(ctx,client,sid,changes,existing=False):
@@ -294,6 +280,14 @@ async def configure(ctx,client,sid,changes,existing=False):
         if "destination" in changes:
             changes.update(await validate_destination(client,changes.pop("destination")))
         if "template" in changes: _template_check(changes["template"])
+        # Switching on or changing a destination starts a fresh opt-in window.
+        if changes.get("auto_publish") and not c.get("auto_publish"):
+            changes["auto_since"] = time.time()
+            changes["auto_update"] = True
+        if changes.get("channel") and changes["channel"] != c.get("channel"):
+            changes["auto_since"] = time.time()
+        if changes.get("enabled") and not c.get("enabled"):
+            changes["auto_since"] = time.time()
         c.update(changes)
         if c.get("enabled"):
             if not c.get("channel"): raise ValueError("Configure a destination channel before enabling.")
@@ -322,14 +316,19 @@ async def _queue(ctx,sid,season,episode,cfg,resolutions,manual=False):
             values=sorted(set(doc.get("resolutions",[]))|set(resolutions))[:20]
             if values!=doc.get("resolutions",[]):
                 await coll.update_one({"_id":_id(key),"status":"pending"},{"$set":{"resolutions":values,"updated":time.time()}})
+        if (not manual and doc["status"]=="sent" and cfg.get("auto_update")
+                and doc.get("published_kind") and doc.get("caption_override") is None):
+            await coll.update_one({"_id":_id(key),"status":"sent","message_id":doc.get("message_id")},
+                {"$set":{"refresh_due":time.time()+EDIT_DELAY}})
         return key,False
     now=time.time()
+    extra={"auto_due":now+AUTO_DELAY} if not manual and cfg.get("auto_publish") and cfg.get("enabled") else {}
     # Same existing cross-database identity reservation as catalogue additions.
     # Only take it when inserting a new record, never while talking to Telegram.
     async with ctx.series_catalog._catalogue_write():
         result=await coll.update_one({"_id":_id(key)},{"$setOnInsert":{"record_type":"anime_announcement","sid":sid,"season":season,
             "episode":episode,"channel":channel,"status":"pending","resolutions":sorted(set(resolutions))[:20],
-            "manual":manual,"created":now,"updated":now,"revision":0}},upsert=True)
+            "manual":manual,"created":now,"updated":now,"revision":0,**extra}},upsert=True)
     return key,result.upserted_id is not None
 
 
@@ -353,7 +352,6 @@ async def queue_manual(ctx,sid,season,episode):
 
 def readiness_issues(ctx,doc,cfg,photo):
     issues=[]
-    if not photo: issues.append("No announcement photo is configured. Use Change image.")
     if not cfg.get("enabled"): issues.append("Announcements are disabled for this show. Enable it in Show settings.")
     if cfg.get("channel")!=doc["channel"]: issues.append("The candidate destination does not match the show configuration. Use Change destination or queue the episode for the current channel.")
     if not ctx.bot_username: issues.append("The bot username is unavailable; reopen the preview after startup.")
@@ -366,23 +364,31 @@ async def proposal(ctx,key):
     cfg=(await configs(ctx)).get(doc["sid"],{})
     show=await ctx.series_catalog.get_show(doc["sid"])
     if not show: raise ValueError("The show is no longer indexed.")
-    if not await exact_files(ctx,doc["sid"],doc["season"],doc["episode"]):
+    files=await exact_files(ctx,doc["sid"],doc["season"],doc["episode"])
+    if not files:
         raise ValueError("The exact episode is no longer indexed.")
-    cap=caption_for(show.get("title") or doc["sid"],doc["season"],doc["episode"],cfg,doc)
+    from series_parse import VIDEO_EXTS
+    videos=[f for f in files if (f.ext or "").casefold() in VIDEO_EXTS]
+    cap=caption_for(show.get("title") or doc["sid"],doc["season"],doc["episode"],cfg,doc,videos)
     username=(ctx.bot_username or "").lstrip("@")
     if not username: raise ValueError("The bot username is unavailable; reopen the preview after startup.")
     url=f"https://t.me/{username}?start="+encode_anime(doc["sid"],doc["season"],doc["episode"])
     photo=doc.get("image_override") or cfg.get("image")
+    if not photo:
+        from series_metadata import match
+        from artwork import image_url
+        photo=image_url(doc["sid"],match(show))
     ready=not readiness_issues(ctx,doc,cfg,photo)
     token=hashlib.sha256(json.dumps([doc["revision"],doc["channel"],photo,cap,url,ready],ensure_ascii=False).encode()).hexdigest()[:12]
     return doc,cfg,cap,url,photo,ready,token
 
 
-async def publish(ctx,client,key,token):
+async def publish(ctx,client,key,token,automatic=False):
     import handlers
     async with ctx.anime_lock:
         doc,cfg,cap,url,photo,ready,current=await proposal(ctx,key)
         if doc["status"]!="pending": raise ValueError("This announcement is not pending. It will not be sent again.")
+        if automatic and not auto_allowed(doc,cfg,time.time()): raise ValueError("Automatic publication is no longer eligible.")
         if not ready: raise ValueError(" ".join(readiness_issues(ctx,doc,cfg,photo)))
         if token!=current: raise ValueError("The preview changed. Open it again before sending.")
     # Channel checks and send RPC do not hold the indexing/configuration lock.
@@ -391,6 +397,8 @@ async def publish(ctx,client,key,token):
         doc,cfg,cap,url,photo,ready,current=await proposal(ctx,key)
         if doc["status"]!="pending" or not ready or token!=current:
             raise ValueError("The announcement changed. Open a new preview before sending.")
+        if automatic and not auto_allowed(doc,cfg,time.time()): raise ValueError("Automatic publication is no longer eligible.")
+        if automatic and not await verified_release(ctx,doc): raise ValueError("No verified recent release date.")
         # Durable uncertainty barrier before any network send. If persistence fails, do not send.
         r=await _records(ctx).update_one({"_id":_id(key),"status":"pending","revision":doc["revision"]},
             {"$set":{"status":"review","updated":time.time(),"attempted":time.time(),"review_reason":"Send started; outcome not yet recorded"}})
@@ -398,12 +406,16 @@ async def publish(ctx,client,key,token):
         ctx.anime_sending.add(key)
     mid=None
     try:
-        sent=await asyncio.wait_for(client.send_photo(doc["channel"],photo,caption=cap,parse_mode=handlers.HTML,
-            reply_markup=handlers.kb([[Btn(f"Episode {doc['episode']:02d}",url=url)]])), timeout=40)
+        kwargs={"parse_mode":handlers.HTML,"reply_markup":handlers.kb([[Btn(f"Episode {doc['episode']:02d}",url=url)]])}
+        send=client.send_photo(doc["channel"],photo,caption=cap,**kwargs) if photo else client.send_message(doc["channel"],cap,disable_web_page_preview=True,**kwargs)
+        sent=await asyncio.wait_for(send,timeout=40)
         if not getattr(sent,"id",None): raise RuntimeError("Telegram returned no message ID")
         mid=int(sent.id); at=time.time()
         r=await _records(ctx).update_one({"_id":_id(key),"status":"review","revision":doc["revision"]},
-            {"$set":{"status":"sent","message_id":mid,"sent_at":at,"updated":at,"review_reason":""}})
+            {"$set":{"status":"sent","message_id":mid,"sent_at":at,"updated":at,"review_reason":"","published_kind":"photo" if photo else "text",
+                     "published_plain":plain_caption(cap),"published_url":url,
+                     **({"refresh_due":at+EDIT_DELAY} if cfg.get("auto_update") and doc.get("caption_override") is None else {})},
+             "$unset":{"auto_due":""}})
         if not r.matched_count: raise RuntimeError("Publication record changed")
         return mid
     except Exception as exc:
@@ -429,7 +441,7 @@ async def change_status(ctx,key,action,revision=None):
             changes["confirmed_at"]=time.time()
         if after=="pending":
             changes.update({"previous_message_id":doc.get("message_id"),"previous_sent_at":doc.get("sent_at"),"message_id":None,"sent_at":None,"review_reason":""})
-        await _records(ctx).update_one({"_id":_id(key),"status":before,"revision":doc["revision"]},{"$set":changes})
+        await _records(ctx).update_one({"_id":_id(key),"status":before,"revision":doc["revision"]},{"$set":changes,"$unset":{"auto_due":"","refresh_due":"","published_kind":"","published_plain":"","published_url":""}})
 
 
 async def edit_candidate(ctx,key,field,value):
@@ -451,7 +463,7 @@ async def move_candidate(ctx,client,key,ref):
         if d["sid"] not in all_cfg: raise ValueError("That show configuration was removed. Add it again first.")
         files=await exact_files(ctx,d["sid"],d["season"],d["episode"])
         if not files: raise ValueError("The episode is no longer indexed.")
-        c={**all_cfg[d["sid"]],**dest}
+        c={**all_cfg[d["sid"]],**dest,"auto_since":time.time()}
         new,created=await _queue(ctx,d["sid"],d["season"],d["episode"],c,[f.resolution or "unknown" for f in files],True)
         if created:
             overrides={k:d[k] for k in ("caption_override","image_override") if k in d}
@@ -463,6 +475,182 @@ async def move_candidate(ctx,client,key,ref):
         await _records(ctx).update_one({"_id":_id(key),"status":"pending","revision":d["revision"]},{"$set":{
             "status":"cancelled","updated":time.time(),"revision":d["revision"]+1,"moved_to":new}})
         return new
+
+
+async def verified_schedule_rows(ctx,sid,data):
+    from series_metadata import match, registry
+    from schedule_identity import binding_matches
+    show=await ctx.series_catalog.get_show(sid)
+    meta=match(show)
+    tid=(meta or {}).get("tmdb")
+    if not tid and sid not in registry():
+        b=(data.get("bindings") or {}).get(sid)
+        if b and binding_matches(show,b,b.get("tmdb")): tid=b.get("tmdb")
+    if not tid: return []
+    return [e for row in data.get("shows",[]) if row.get("tmdb")==tid for e in row.get("episodes",[])]
+
+
+async def verified_release(ctx,doc,data=None):
+    """Require exact recent provider episode evidence, not a guessed release time."""
+    from digest_v18 import snapshot
+    from release_schedule import local_now, date_value
+    from datetime import timedelta
+    if data is None: data=await snapshot(ctx)
+    if not data: return False
+    today=local_now().date()
+    for e in await verified_schedule_rows(ctx,doc["sid"],data):
+        day=date_value(e.get("air_date"))
+        if (day and today-timedelta(days=7)<=day<=today and
+                (e.get("season"),e.get("episode"))==(doc["season"],doc["episode"])):
+            return True
+    return False
+
+
+async def upload_briefing(ctx,client,uid):
+    """Private on-demand view of tracked shows using the existing schedule cache."""
+    from digest_v18 import snapshot
+    from release_schedule import local_now, date_value
+    from datetime import timedelta
+    from series_parse import VIDEO_EXTS
+    data=await snapshot(ctx)
+    if not data:
+        return await _send(ctx,client,uid,"<b>Anime upload briefing</b>\nNo fresh TMDB schedule is available yet. Check again after the scheduled refresh.")
+    today=local_now().date(); missing=[]; upcoming=[]; available=[]; unknown=[]
+    for sid,c in (await configs(ctx)).items():
+        if not c.get("enabled"): continue
+        show=await ctx.series_catalog.get_show(sid)
+        title=(show or {}).get("title",sid)
+        items=await verified_schedule_rows(ctx,sid,data)
+        if not items:
+            unknown.append(escape(title)); continue
+        slots={}
+        for e in items:
+            day=date_value(e.get("air_date")); season=e.get("season"); episode=e.get("episode")
+            if not day or not today-timedelta(days=7)<=day<=today+timedelta(days=7): continue
+            if season not in slots:
+                slots[season]={n for f in await ctx.series_catalog.show_files(sid,season) if
+                    (f.ext or "").casefold() in VIDEO_EXTS and episode_version(f, f.episodes[0] if f.episodes else -1)
+                    for n in f.episodes}
+            line=f"{escape(title)} · S{season:02d}E{episode:02d} · {day.isoformat()}"
+            if episode in slots[season]: available.append((day,line))
+            elif day>today: upcoming.append((day,line))
+            else: missing.append((day,line))
+    lines=["<b>Anime upload briefing</b>","Configured, enabled shows only. TMDB dates are not release times; catalogue presence is checked now."]
+    for title,rows in (("Due / awaiting files",missing),("Upcoming episodes",upcoming),("Already indexed",available)):
+        lines.append(f"\n<b>{title} ({len(rows)})</b>")
+        lines.extend(line for _,line in sorted(rows)[:25])
+        if not rows: lines.append("None")
+    if unknown:
+        lines.append("\n<b>No verified schedule in current refresh</b>")
+        lines.extend(unknown[:30])
+    # Separate bounded messages so all groups remain visible.
+    chunk=""
+    for line in lines:
+        if len(chunk)+len(line)>3600:
+            await _send(ctx,client,uid,chunk); chunk=""
+        chunk+=("\n" if chunk else "")+line
+    if chunk: await _send(ctx,client,uid,chunk)
+
+
+async def refresh_publication(ctx,client,key):
+    """Edit only a post this version of the bot recorded. Never resend an edit."""
+    import handlers
+    async with ctx.anime_lock:
+        d=await get_candidate(ctx,key)
+        if not d or key in ctx.anime_sending: return
+        c=(await configs(ctx)).get(d["sid"],{})
+        if not update_allowed(d,c,time.time()): return
+        ctx.anime_sending.add(key)
+    filt={"_id":d["_id"],"status":"sent","message_id":d["message_id"],"revision":d["revision"]}
+    due={**filt,"refresh_due":d["refresh_due"]}
+    try:
+        _,_,cap,url,_,ready,_=await proposal(ctx,key)
+        if not ready or url!=d.get("published_url"):
+            raise ValueError("Destination or episode link changed; review the existing post.")
+        plain=plain_caption(cap)
+        if plain != d["published_plain"]:
+            await validate_destination(client,d["channel"])
+            msg=await asyncio.wait_for(client.get_messages(d["channel"],d["message_id"]),timeout=25)
+            content=getattr(msg,"caption",None) if d["published_kind"]=="photo" else getattr(msg,"text",None)
+            if not msg or getattr(msg,"empty",False) or str(content or "")!=d["published_plain"]:
+                raise ValueError("Post not found or manually edited; automatic edit held.")
+            # Do not change manually configured inline buttons.
+            rows=getattr(getattr(msg,"reply_markup",None),"inline_keyboard",None)
+            if not rows or len(rows)!=1 or len(rows[0])!=1 or getattr(rows[0][0],"url",None)!=url:
+                raise ValueError("Post buttons changed; automatic edit held.")
+            async with ctx.anime_lock:
+                latest=await get_candidate(ctx,key)
+                cfg=(await configs(ctx)).get(d["sid"],{})
+                if not latest or latest.get("message_id")!=d["message_id"] or not update_allowed(latest,cfg,time.time()):
+                    return
+                # The current publication may have changed while checking Telegram.
+                if latest.get("published_plain")!=d["published_plain"]: return
+            kwargs={"parse_mode":handlers.HTML,"reply_markup":msg.reply_markup}
+            if d["published_kind"]=="photo":
+                edit=client.edit_message_caption(d["channel"],d["message_id"],caption=cap,**kwargs)
+            else:
+                edit=client.edit_message_text(d["channel"],d["message_id"],text=cap,disable_web_page_preview=True,**kwargs)
+            await asyncio.wait_for(edit,timeout=40)
+            await _records(ctx).update_one(filt,{"$set":{"published_plain":plain,"updated":time.time()}})
+        # If another file arrived during the edit, its newly scheduled due is preserved.
+        await _records(ctx).update_one(due,{"$unset":{"refresh_due":"","refresh_error":""}})
+    except Exception as exc:
+        log.warning("anime publication edit held %s: %s",key,exc)
+        await _records(ctx).update_one(due,{"$set":{"refresh_error":"Live update held: check the original message in the destination channel."},"$unset":{"refresh_due":""}})
+    finally:
+        ctx.anime_sending.discard(key)
+
+
+async def automation_once(ctx,client):
+    if (not getattr(ctx,"ready",False) or getattr(ctx,"shutting_down",False)
+            or getattr(ctx,"maintenance",None) or getattr(ctx,"startup_migration_pending",False)
+            or getattr(ctx,"reservation_blocked",None) or not getattr(ctx,"write_ok",False)
+            or getattr(ctx,"index_job",None)):
+        return
+    cs=await configs(ctx); now=time.time()
+    auto=[sid for sid,c in cs.items() if c.get("enabled") and c.get("auto_publish")]
+    live=[sid for sid,c in cs.items() if c.get("enabled") and c.get("auto_update")]
+    coll=_records(ctx)
+    if auto:
+        from digest_v18 import snapshot
+        data=await snapshot(ctx)
+        cursor=coll.find({"record_type":"anime_announcement","sid":{"$in":auto},"status":"pending",
+                         "auto_due":{"$lte":now}}).sort("auto_due",1).limit(12)
+        for d in [row async for row in cursor]:
+            if getattr(ctx,"shutting_down",False) or getattr(ctx,"maintenance",None): return
+            key=d["_id"][6:]
+            cfg=(await configs(ctx)).get(d["sid"],{})
+            error=None
+            if not auto_allowed(d,cfg,now):
+                error="Automatic publication no longer eligible; manual approval remains available."
+            elif not await verified_release(ctx,d,data):
+                error="No verified recent TMDB episode date. Review before sending."
+            else:
+                try:
+                    _,_,_,_,_,_,token=await proposal(ctx,key)
+                    await publish(ctx,client,key,token,automatic=True)
+                except Exception as exc:
+                    log.warning("automatic publication held %s: %s",key,exc)
+                    error="Automatic publication held; inspect the preview or publication review before sending."
+            if error:
+                await coll.update_one({"_id":d["_id"],"status":"pending","revision":d["revision"],"auto_due":d["auto_due"]},
+                    {"$set":{"auto_error":error},"$unset":{"auto_due":""}})
+    if live:
+        cursor=coll.find({"record_type":"anime_announcement","sid":{"$in":live},"status":"sent",
+                          "refresh_due":{"$lte":now}}).sort("refresh_due",1).limit(20)
+        for d in [row async for row in cursor]:
+            if getattr(ctx,"shutting_down",False) or getattr(ctx,"maintenance",None): return
+            if not update_allowed(d,(await configs(ctx)).get(d["sid"],{}),now):
+                await coll.update_one({"_id":d["_id"],"status":"sent","refresh_due":d["refresh_due"]},{"$unset":{"refresh_due":""}})
+                continue
+            await refresh_publication(ctx,client,d["_id"][6:])
+
+
+async def automation_job(ctx,client):
+    while not getattr(ctx,"shutting_down",False):
+        await asyncio.sleep(30)
+        try: await automation_once(ctx,client)
+        except Exception: log.exception("anime automation tick failed")
 
 
 # -------- mobile admin interface --------
@@ -481,8 +669,8 @@ async def panel(ctx,client,uid):
         title=(show or {}).get("title",sid)
         rows.append([Btn(("🟢 " if c.get("enabled") else "⚪ ")+title[:45],f"an:show:{sid}")])
     rows += [[Btn("Add show","an:add"),Btn("Announcement queue","an:queue:0")],
-             [Btn("Publication history","an:history:0"),Btn("Close","an:close")]]
-    await _send(ctx,client,uid,"<b>Anime announcements</b>\nConfigure catalogue shows and approve new episodes here. Nothing is posted automatically.\nAnime join channels: <code>/forcesub anime list</code>",rows)
+             [Btn("Upload briefing","an:briefing"),Btn("Publication history","an:history:0")],[Btn("Close","an:close")]]
+    await _send(ctx,client,uid,"<b>Anime announcements</b>\nManual approval by default. Enable automatic posting separately for each show.\nAnime join channels: <code>/forcesub anime list</code>",rows)
 
 
 async def show_panel(ctx,client,uid,sid):
@@ -491,13 +679,14 @@ async def show_panel(ctx,client,uid,sid):
     show=await ctx.series_catalog.get_show(sid)
     title=(show or {}).get("title",sid)
     text=(f"<b>{escape(title)}</b>\nID: <code>{sid}</code>\nEnabled: {'Yes' if c.get('enabled') else 'No'}\n"
-          f"Channel: {escape(c.get('channel_title','Not set'))} ({c.get('channel','—')})\nImage: {'Set' if c.get('image') else 'Missing'}\n"
+          f"Channel: {escape(c.get('channel_title','Not set'))} ({c.get('channel','—')})\nImage: {'Custom photo' if c.get('image') else 'Verified TMDB artwork or text'}\nAutomatic posting: {'30 minutes' if c.get('auto_publish') else 'Off'}\nLive variants: {'On' if c.get('auto_update') else 'Off'}\n"
           f"Template: {escape((c.get('template') or DEFAULT_TEMPLATE)[:350])}\n"
           f"Cour: {escape(c.get('cour') or '—')}\nArc: {escape(c.get('arc') or '—')}\nDescription: {escape(c.get('description') or '—')}")
     rows=[[Btn("Destination",f"an:dest:{sid}"),Btn("Image",f"an:image:{sid}")],
           [Btn("Caption template",f"an:template:{sid}"),Btn("Description",f"an:description:{sid}")],
           [Btn("Cour",f"an:cour:{sid}"),Btn("Arc",f"an:arc:{sid}")],
           [Btn("Disable" if c.get("enabled") else "Enable",f"an:toggle:{sid}"),Btn("Queue episode",f"an:manual:{sid}")],
+          [Btn("Auto-post: "+("On" if c.get("auto_publish") else "Off"),f"an:auto:{sid}"),Btn("Live variants: "+("On" if c.get("auto_update") else "Off"),f"an:live:{sid}")],
           [Btn("Remove configuration",f"an:removeask:{sid}"),Btn("Back","an:home")]]
     await _send(ctx,client,uid,text,rows)
 
@@ -528,6 +717,10 @@ async def preview(ctx,client,uid,key):
     summary=(f"<b>Announcement preview</b>\nStatus: {escape(d['status'])}\nDestination: <code>{d['channel']}</code>"
              f" {escape(c.get('channel_title','') if c.get('channel')==d['channel'] else '(old destination)')}\n"
              f"Indexed qualities: {escape(', '.join(d.get('resolutions',[])))}")
+    if d.get("status")=="pending" and d.get("auto_due"):
+        summary+="\nAuto-post due: "+datetime.fromtimestamp(d["auto_due"],timezone.utc).isoformat(timespec="minutes")
+    for field in ("auto_error","refresh_error"):
+        if d.get(field): summary+="\n"+escape(str(d[field]))
     if d.get("message_id"): summary+=f"\nPublished message ID: <code>{d['message_id']}</code>"
     if d.get("sent_at"): summary+="\nPublished: "+datetime.fromtimestamp(d["sent_at"],timezone.utc).isoformat(timespec="seconds")
     if d["status"]=="review": summary+="\n⚠ Check the destination manually. The prior send may have succeeded."
@@ -559,13 +752,13 @@ async def preview(ctx,client,uid,key):
 
 
 PROMPTS={"add":"Reply with the show title or its catalogue show ID (12 hexadecimal characters). You can choose the matching show from the catalogue.",
-         "dest":"Reply with the channel ID or @username. A private channel needs its numeric ID.",
-         "image":"Reply with a Telegram photo (any orientation). Send it as a photo, not a file.","template":"Reply with a plain caption template. Available placeholders: {title}, {season}, {episode}, {episode_line}, {cour}, {arc}, {description}. Send 'reset' for the default.",
+         "dest":"Forward a message from the destination channel, or reply with its channel ID or @username.",
+         "image":"Reply with a Telegram photo (any orientation). Send it as a photo, not a file.","template":"Reply with a plain caption template. Available placeholders: {title}, {season}, {episode}, {episode_line}, {cour}, {arc}, {description}, {quality}, {audio}. Send 'reset' for the default.",
          "cour":"Reply with the cour text, or 'reset' to clear.","arc":"Reply with the arc text, or 'reset' to clear.",
          "description":"Reply with a short description, or 'reset' to clear.","manual":"Reply with stored season and episode separated by a space, e.g. 2 6. Use 0 for an unnumbered/absolute season.",
          "cap":"Reply with the complete plain-text caption (1024 characters maximum), or 'reset' for the show template.",
          "pic":"Reply with a Telegram photo (any orientation) for this candidate only. Send it as a photo, not a file.",
-         "move":"Reply with a different destination channel ID or @username. This changes the show's destination and queues this episode there; the old candidate is cancelled."}
+         "move":"Forward a message from a different destination channel, or reply with its channel ID or @username. This changes the show's destination and queues this episode there; the old candidate is cancelled."}
 
 
 async def prompt(ctx,client,uid,action,target=""):
@@ -585,6 +778,11 @@ async def admin_reply(ctx,client,m):
     reply=getattr(m,"reply_to_message",None)
     key=(m.from_user.id,getattr(reply,"id",None) or getattr(m,"reply_to_message_id",None))
     p=getattr(ctx,"anime_prompts",{}).get(key)
+    forwarded=forward_channel(m)
+    if not p and forwarded is not None:
+        choices=[(k,v) for k,v in ctx.anime_prompts.items()
+                 if k[0]==m.from_user.id and v["action"] in ("dest","move") and v["until"]>time.monotonic()]
+        if len(choices)==1: key,p=choices[0]
     if not p: return False
     uid=m.from_user.id
     if p["until"]<=time.monotonic():
@@ -605,7 +803,7 @@ async def admin_reply(ctx,client,m):
                 await _send(ctx,client,uid,"Select the exact catalogue identity:",rows)
                 return True
             await configure(ctx,client,target,{})
-        elif act=="dest": await configure(ctx,client,target,{"destination":text},existing=True)
+        elif act=="dest": await configure(ctx,client,target,{"destination":forwarded if forwarded is not None else text},existing=True)
         elif act=="image": await configure(ctx,client,target,{"image":image_reference(getattr(m,"photo",None))},existing=True)
         elif act in ("template","description","cour","arc"):
             if not text: raise ValueError("Send text as a reply.")
@@ -619,7 +817,7 @@ async def admin_reply(ctx,client,m):
             if not text or len(text.encode("utf-16-le"))//2>MAX_CAPTION: raise ValueError("Send 1–1024 caption characters.")
             await edit_candidate(ctx,target,"caption_override",None if text.lower()=="reset" else text)
         elif act=="pic": await edit_candidate(ctx,target,"image_override",image_reference(getattr(m,"photo",None)))
-        elif act=="move": target=await move_candidate(ctx,client,target,text)
+        elif act=="move": target=await move_candidate(ctx,client,target,forwarded if forwarded is not None else text)
         ctx.anime_prompts.pop(key,None)
         if act in ("manual","cap","pic","move"): await preview(ctx,client,uid,target)
         else: await show_panel(ctx,client,uid,target)
@@ -639,7 +837,8 @@ async def admin_command(ctx,client,m,args):
         elif args[0]=="add" and len(args)==2:
             await configure(ctx,client,args[1],{}); await show_panel(ctx,client,uid,args[1])
         elif args[0]=="history": await queue_panel(ctx,client,uid,history=True)
-        else: await m.reply_text("/anime — management\n/anime add SID\n/anime queue SID SEASON EPISODE\n/anime queue\n/anime history")
+        elif args[0]=="briefing": await upload_briefing(ctx,client,uid)
+        else: await m.reply_text("/anime — management\n/anime add SID\n/anime queue SID SEASON EPISODE\n/anime queue\n/anime history\n/anime briefing")
     except ValueError as exc: await m.reply_text(str(exc))
 
 
@@ -654,6 +853,7 @@ async def callback(ctx,client,cb,head,arg):
     try:
         if act=="close": await cb.message.delete()
         elif act=="home": await panel(ctx,client,uid)
+        elif act=="briefing": await upload_briefing(ctx,client,uid)
         elif act=="show": await show_panel(ctx,client,uid,target)
         elif act=="pick":
             await configure(ctx,client,target,{})
@@ -665,6 +865,21 @@ async def callback(ctx,client,cb,head,arg):
             c=(await configs(ctx)).get(target)
             if c is None: raise ValueError("Configuration no longer exists.")
             await configure(ctx,client,target,{"enabled":not c.get("enabled")},existing=True); await show_panel(ctx,client,uid,target)
+        elif act in ("auto","live"):
+            c=(await configs(ctx)).get(target)
+            if c is None: raise ValueError("Configuration no longer exists.")
+            field="auto_publish" if act=="auto" else "auto_update"
+            if act=="auto" and not c.get(field):
+                if not c.get("enabled") or not c.get("channel"): raise ValueError("Enable the show and configure its destination first.")
+                await _send(ctx,client,uid,"Enable automatic posting for newly indexed episodes only? The first live version starts a 30-minute timer. Only a verified recent release is posted automatically; other episodes stay in review. Later variants update the same message.",[[Btn("Enable automatic posting",f"an:autoconfirm:{target}"),Btn("Back",f"an:show:{target}")]])
+            else:
+                await configure(ctx,client,target,{field:not c.get(field)},existing=True)
+                await show_panel(ctx,client,uid,target)
+        elif act=="autoconfirm":
+            c=(await configs(ctx)).get(target)
+            if not c or not c.get("enabled") or not c.get("channel"): raise ValueError("Enable the show and configure its destination first.")
+            await configure(ctx,client,target,{"auto_publish":True},existing=True)
+            await show_panel(ctx,client,uid,target)
         elif act=="removeask":
             await _send(ctx,client,uid,"Remove this announcement configuration? Catalogue records stay untouched.",[[Btn("Confirm remove",f"an:remove:{target}"),Btn("Back","an:home")]])
         elif act=="remove": await remove_config(ctx,target); await panel(ctx,client,uid)
