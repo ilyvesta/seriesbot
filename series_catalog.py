@@ -232,6 +232,8 @@ def _strip_custom_promos(value: str, promos=()) -> str:
     m=re.search(r"(?i)(\.[a-z0-9]{2,5})$",text)
     ext=m.group(1) if m else ""
     if ext: text=text[:-len(ext)]
+    # Preserve the exact number-first CDL convention for its own parser.
+    if re.match(r'(?i)^\s*CDL(?:[-‐‑–—]\s*|\s+)(?:S\d+\s*)?E(?=\d|\s|$)',text): return text+ext
     # Some PlanetDizi posts append "telegram" after the uploader handle.
     # Remove that suffix before stripping the uploader token, otherwise the
     # leftover word can interfere with the episode-number parse.
@@ -257,7 +259,7 @@ def alias_title_is_safe(value: str, promos=()) -> bool:
     """Reject uploader labels as alias destinations."""
     promos=effective_promos(promos)
     title=" ".join(str(value or "").split()).strip()
-    if not title: return False
+    if not title or core_key(normalize(title)) == "cdl": return False
     clean=strip_title_groups(_strip_custom_promos(title,promos),promos)
     if clean.casefold()!=title.casefold(): return False
     key=core_key(normalize(title))
@@ -329,6 +331,7 @@ def from_message(m, promos=(), aliases=None, rules=None, parsed_override=None) -
     if not uid:
         return None
     parsed = replace(parsed, show=strip_title_groups(parsed.show, promos))
+    if core_key(normalize(parsed.show)) == "cdl": return None
     sid = show_id(parsed.show, parsed.year)
     manual_flag = False
     alias=(aliases or {}).get(sid)
@@ -342,6 +345,7 @@ def from_message(m, promos=(), aliases=None, rules=None, parsed_override=None) -
                 manual_flag = bool(alias[3]) if len(alias) > 3 else False
         else:
             sid=str(alias)
+    if sid == show_id("CDL") or core_key(normalize(parsed.show)) == "cdl": return None
     from media_reference import media_id
     return SeriesFile(str(uid), sid, parsed.show, parsed.year, parsed.kind, parsed.season, parsed.episodes,
                       parsed.absolute, parsed.ep_title, int(m.chat.id), int(m.id), int(getattr(media, "file_size", 0) or 0),

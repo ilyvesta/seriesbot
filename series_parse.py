@@ -1065,6 +1065,52 @@ def _parse_series_legacy(raw: str, rules=None) -> SeriesParsed:
                         part=tr_part, uploader=uploader, rule_hits=tuple(dict.fromkeys(rule_hits)))
 
 
+# Observed Chinese-drama export: CDL-E01 My Dear Lady.mp4,
+# CDL-S2E01 Well Intended Love.mp4, CDL-E02 Men with Sword S1.mp4.
+# CDL is the uploader only in these anchored, episode-first conventions.
+_CDL_PREFIX = re.compile(r"(?i)^\s*CDL(?:[-‐‑–—]\s*|\s+)(?:S0*(?P<s>\d{1,2})\s*)?E0*(?P<e>\d{1,4})(?=\s|\(END\)|$)")
+_CDL_EXT = re.compile(r"(?i)\.(mp4|mkv|avi|webm|mov)$")
+_CDL_TRAILING_SEASON = re.compile(r"(?i)\s+S0*(\d{1,2})\s*$")
+
+def cdl_marker(raw: str):
+    """Return exact explicit season, episode and title tail; never infer a season."""
+    text=(raw or '').strip()
+    ext=_CDL_EXT.search(text)
+    stem=text[:ext.start()] if ext else text
+    m=_CDL_PREFIX.match(stem)
+    if not m or not 1 <= int(m['e']) <= 9999:
+        return None
+    title=stem[m.end():].strip()
+    title=re.sub(r'(?i)^\(END\)\s*','',title)
+    season=int(m['s'] or 0)
+    tail=_CDL_TRAILING_SEASON.search(title)
+    if tail:
+        if m['s'] and season!=int(tail[1]):return None
+        season=int(tail[1]);title=title[:tail.start()].strip()
+    return season,int(m['e']),title,ext[1].upper() if ext else None
+
+def cdl_episode(raw: str):
+    """Exact observed layout; hold ambiguous titles instead of making a CDL identity."""
+    marker=cdl_marker(raw)
+    if not marker:return None
+    season,episode,title,ext=marker
+    if (not ext or not 1 <= len(title) <= 110 or not re.search(r"[^\W\d_]",title)
+            or _fold(title) in ('cdl','video','unknown','episode','untitled','file')
+            or re.search(r"(?i)(?:@|https?://|\b(?:S\d{1,2}[ ._-]*E\d{1,4}|E\d{1,4}|EP\d{1,4}|Episode\s*\d+|Part\s*\d+|Special|OVA|Complete|Batch)\b)",title)
+            or _RES_RE.search(title) or re.search(r"(?i)\b(?:x26[45]|hevc|WEB[ ._-]*DL|WEBRip|HDTV|BluRay)\b",title)):
+        return None
+    year=None
+    ym=re.search(r'\s+(?:\(((?:19|20)\d{2})\)|((?:19|20)\d{2}))$',title)
+    if ym and re.search(r'[^\W\d_]',title[:ym.start()]):
+        year=int(ym[1] or ym[2]);title=title[:ym.start()].strip()
+    return SeriesParsed(raw=raw,kind='episode',show=canonical_title(_smart_case(title)),year=year,
+                        season=season,episodes=(episode,),ext=ext,uploader='CDL',
+                        explicit=bool(season),rule_hits=('cdl_episode_first',))
+
+def cdl_number(raw: str):
+    m=cdl_marker(raw)
+    return m[1] if m else None
+
 def parse_series(raw: str, rules=None) -> SeriesParsed:
     """Use audited layouts before the legacy parser. Parent-dependent layouts
     are marked and must be corroborated by the catalogue at ingestion/repair."""
@@ -1074,6 +1120,8 @@ def parse_series(raw: str, rules=None) -> SeriesParsed:
     ext=raw.rsplit('.',1)[-1].casefold() if '.' in raw else ''
     if ext in NON_INDEXABLE_EXTS and ext not in SUB_EXTS | {"idx"}:
         return SeriesParsed(raw=raw,kind='none',ext=ext.upper(),hint='non_video_file')
+    if re.match(r'(?i)^\s*CDL(?:[-‐‑–—]\s*|\s+)(?:S\d+\s*)?E(?=\d|\s|$)',raw):
+        return cdl_episode(raw) or SeriesParsed(raw=raw,kind='none',ext=ext.upper(),hint='cdl_title_review')
     if opaque(raw):
         return SeriesParsed(raw=raw,kind='none',hint='insufficient_title_information')
     if re.match(r'(?i)^Weekly[ ._-]+Reliv[ ._-]+',raw):
@@ -1105,6 +1153,8 @@ def parse_series(raw: str, rules=None) -> SeriesParsed:
             languages=langs,tags=tags,ext=ext,explicit=True,
             rule_hits=(layout.rule,)+(('finale_end',) if layout.rule=='thai_finale' else ())+(('parent_required',) if layout.require_parent else ()))
     parsed=_parse_series_legacy(raw,rules)
+    if _fold(parsed.show) == 'cdl':
+        return SeriesParsed(raw=raw,kind='none',ext=ext.upper(),hint='cdl_title_review')
     if 'video_dimensions' in parsed.rule_hits and not parsed.explicit and (not parsed.episodes or any(e in (1080,720,2160,1920,1440,1280,3840) for e in parsed.episodes)):
         return SeriesParsed(raw=raw,kind='none',ext=ext.upper(),hint='dimensions_not_episode')
     return parsed
