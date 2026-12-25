@@ -1,7 +1,7 @@
 name: SeriesBot predeploy verification
 on:
   push:
-    branches: [series-predeploy-20261225]
+    branches: [series-predeploy-reviewed-20261225]
   workflow_dispatch:
     inputs:
       refresh_anime:
@@ -39,7 +39,7 @@ jobs:
           TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
         run: python tools/series_merge_audit.py
   anime-cache:
-    if: github.event_name == 'push' || inputs.refresh_anime
+    if: github.event_name == 'workflow_dispatch' && inputs.refresh_anime
     concurrency:
       group: vesta-anime-schedule
       cancel-in-progress: false
