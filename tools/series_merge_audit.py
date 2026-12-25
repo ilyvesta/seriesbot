@@ -22,7 +22,7 @@ def values(doc,fields):
 def contains(text,word):
     return bool(normalize(word)) and (' '+normalize(word)+' ') in (' '+normalize(text)+' ')
 
-def baseline(j,row,live):
+def baseline(j,row,live,correction=None):
     b=row.get('before') or {};a=row.get('after_fields') or {};s=j.get('source_show') or {}
     if (j.get('status')!='complete' or j.get('group',{}).get('source_sid')!=b.get('sid')
         or s.get('_id')!=b.get('sid') or s.get('title')!=b.get('show')
@@ -34,6 +34,10 @@ def baseline(j,row,live):
     if values(d,NUMBER)!=values(b,NUMBER):return 'number_changed'
     if a['show']=='CDL' and values(d,IDENTITY)==values(b,IDENTITY):
         return 'cdl_restored' if values(d,EVIDENCE)==values(b,EVIDENCE) else 'cdl_restored_evidence_changed'
+    if (correction and a.get('show') in ('MoonShine 2021 540','MoonShine 2021 720')
+        and correction.get('uid')==b.get('_id') and values(correction.get('before',{}),IDENTITY)==values(a,IDENTITY)
+        and values(correction.get('after',{}),IDENTITY)==values(d,IDENTITY) and values(d,EVIDENCE)==values(b,EVIDENCE)
+        and d.get('show')=='Moonshine' and d.get('year')==2021):return 'moonshine_corrected'
     if values(d,IDENTITY)!=values(a,IDENTITY):return 'identity_changed_since_archive'
     if values(d,EVIDENCE)!=values(b,EVIDENCE):return 'evidence_changed_since_archive'
     return None
@@ -127,7 +131,15 @@ async def main():
         for db in dbs:
             settings=await db.settings.find_one({'_id':'main'},{'custom_promos':1,'parser_rules':1}) or {}
             if settings.get('custom_promos') or settings.get('parser_rules'):cfg.update(settings)
-        archives=[];groups=0;pending=0
+        archives=[];groups=0;pending=0;corrections={}
+        controls=[]
+        for db in dbs:
+            control=await db.series_maintenance.find_one({'_id':'moonshine-repair:20261225'})
+            if control:controls.append(control)
+        if len(controls)==1 and controls[0].get('status')=='complete':
+            control=controls[0];plan=control.get('plan') or []
+            if len(plan)==32 and digest(plan)==control.get('digest') and control.get('applied')==32:
+                corrections={r['uid']:r for r in plan}
         for db in dbs:
             async for j in db.series_maintenance.find({'_id':{'$regex':'^'+PREFIX}}).limit(10001):
                 groups+=1
@@ -148,12 +160,12 @@ async def main():
         def record(a,b,category):
             key=(a.get('show') or '(invalid)',a.get('year'),a.get('sid'))
             targets[key][category]+=1
-            if category not in ('filename_agreement','provider_episode_agreement','cdl_restored','mst3k_feature_year_verified','caption_agreement') and len(examples[category])<12:
+            if category not in ('filename_agreement','provider_episode_agreement','cdl_restored','moonshine_corrected','mst3k_feature_year_verified','caption_agreement') and len(examples[category])<12:
                 examples[category].append({'target':key[0],'source':b.get('show'),'name':str(b.get('name',''))[:160]})
         needs=[];matched_editions=defaultdict(Counter)
         for j,r in archives:
             a=r.get('after_fields') or {};b=r.get('before') or {}
-            why=baseline(j,r,physical.get(b.get('_id'),[]))
+            why=baseline(j,r,physical.get(b.get('_id'),[]),corrections.get(b.get('_id')))
             if why:record(a,b,why);continue
             why,label=classify(b,a,cfg)
             if label:needs.append((a,b,label))
