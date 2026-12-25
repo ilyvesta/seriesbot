@@ -99,7 +99,7 @@ def classify(b,a,cfg):
     if not candidate and p.hint=='episode_title_only' and (p.season,p.episodes)==num[:2]:candidate=source
     if (candidate and normalize(candidate)!=normalize(title) and len(normalize(candidate))>=3
         and contains(name,candidate) and type(num[0]) is int and num[0]>0 and len(num[1])==1):
-        return 'episode_metadata_needed',(candidate,raw_label)
+        return 'episode_metadata_needed',(candidate,raw_label) if raw_label and normalize(raw_label)!=normalize(candidate) else candidate
     return 'filename_title_or_number_review',None
 
 class Provider:
