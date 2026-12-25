@@ -74,7 +74,7 @@ def classify(b,a,cfg):
 
 class Provider:
     def __init__(self,api,seed):
-        self.api=api;self.seed=seed;self.cache={};self.errors=0
+        self.api=api;self.seed=seed;self.cache={};self.errors=0;self.observed=defaultdict(set)
     async def get(self,path,params):
         key=(path,tuple(sorted(params.items())))
         if key not in self.cache:
@@ -107,6 +107,9 @@ class Provider:
                 data=await self.get(f"tv/{tid}/season/{b['season']}",{'language':locale})
                 if not data:continue
                 returned=True;successful=True
+                for ep in data.get('episodes',[]):
+                    if ep.get('season_number')==b['season'] and ep.get('episode_number')==b['episodes'][0] and ep.get('name'):
+                        self.observed[(a['sid'],b['season'],b['episodes'][0])].add(str(ep['name'])[:150])
                 if any(ep.get('season_number')==b['season'] and ep.get('episode_number')==b['episodes'][0] and normalize(ep.get('name'))==normalize(label) for ep in data.get('episodes',[])):
                     matches.add(tid);break
             # For same-title candidates, missing seasons may indicate the
@@ -161,7 +164,10 @@ async def main():
             key=(a.get('show') or '(invalid)',a.get('year'),a.get('sid'))
             targets[key][category]+=1
             if category not in ('filename_agreement','provider_episode_agreement','cdl_restored','moonshine_corrected','mst3k_feature_year_verified','caption_agreement') and len(examples[category])<12:
-                examples[category].append({'target':key[0],'source':b.get('show'),'name':str(b.get('name',''))[:160]})
+                sample={'target':key[0],'source':b.get('show'),'name':str(b.get('name',''))[:160],'stored_year':b.get('year'),'target_year':a.get('year'),'season':b.get('season'),'episodes':b.get('episodes')}
+                if category=='caption_conflict_review':
+                    sample['parsed_captions']=[{'title':p.show,'year':p.year,'season':p.season,'episodes':p.episodes} for p in (_parse_series_text(line,cfg.get('custom_promos') or [],rules=cfg.get('parser_rules')) for line in (b.get('caption') or '').splitlines()) if p.kind in ('episode','pack') and p.show][:3]
+                examples[category].append(sample)
         needs=[];matched_editions=defaultdict(Counter)
         for j,r in archives:
             a=r.get('after_fields') or {};b=r.get('before') or {}
@@ -180,6 +186,8 @@ async def main():
                     result=await asyncio.gather(*(provider.check(a,b,label) for a,b,label in batch))
                     for (a,b,_),(why,tid) in zip(batch,result):
                         record(a,b,why)
+                        if why=='provider_episode_review' and examples[why] and examples[why][-1]['name']==str(b.get('name',''))[:160]:
+                            examples[why][-1]['provider_episode_titles']=sorted(provider.observed.get((a['sid'],b['season'],b['episodes'][0]),[]))[:12]
                         if tid:matched_editions[(a['show'],a.get('year'))][tid]+=1
                 calls=api.calls;errors=provider.errors
         else:
@@ -193,7 +201,7 @@ async def main():
             if row['moves']>=10 or 'suspicious_destination_title' in row['counts']:print('MERGE_AUDIT_TARGET',json.dumps(row,ensure_ascii=False),flush=True)
         for (title,year),matches in sorted(matched_editions.items(),key=lambda kv:kv[0][0]):
             if title in ('MASH','MacGyver','Lost in Space') or len(matches)>1:print('MERGE_AUDIT_EDITIONS',json.dumps({'title':title,'year':year,'tmdb_episode_matches':dict(matches)}),flush=True)
-        for reason,items in examples.items():print('MERGE_AUDIT_EXAMPLES',json.dumps({'reason':reason,'items':items[:3]},ensure_ascii=False),flush=True)
+        for reason,items in examples.items():print('MERGE_AUDIT_EXAMPLES',json.dumps({'reason':reason,'items':items},ensure_ascii=False),flush=True)
         Path('merge-audit-summary.json').write_text(json.dumps({'summary':summary,'targets':rows,'examples':examples},ensure_ascii=False,indent=2))
     finally:
         for c in clients:await c.close()
