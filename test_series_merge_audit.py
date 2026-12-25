@@ -17,5 +17,7 @@ class MergeAuditTest(unittest.TestCase):
         j={'status':'complete','group':{'source_sid':'original'},'source_show':{'_id':'original','title':'Original'}}
         r={'before':b,'after_fields':a,'before_sha256':digest(b)}
         self.assertEqual(baseline(j,r,[b]),'cdl_restored')
+        compacted={**b,'caption':'','special':False,'absolute':False}
+        self.assertEqual(baseline(j,r,[compacted]),'cdl_restored')
         self.assertEqual(baseline(j,r,[{**b,'episodes':[3]}]),'number_changed')
         self.assertEqual(baseline(j,r,[]),'missing_or_duplicate_physical_file')
