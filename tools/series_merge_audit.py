@@ -81,27 +81,40 @@ class Provider:
                     self.errors+=1;return None
             self.cache[key]=asyncio.create_task(fetch())
         return await self.cache[key]
-    async def identity(self,a):
+    async def identities(self,a):
         title=a['show'];year=a.get('year');r=self.seed.get(a['sid'])
-        if r and normalize(r.get('title'))==normalize(title) and r.get('year')==year:return r['tmdb']
-        data=await self.get('search/tv',{'query':title,'language':'en-US','include_adult':'false',**({'first_air_date_year':year} if year else {})})
-        if not data or data.get('total_pages',1)>1:return None
+        if r and normalize(r.get('title'))==normalize(title) and r.get('year')==year:return [r['tmdb']]
+        # M*A*S*H is a specific spelling, not a general punctuation-collapse rule.
+        query='M*A*S*H' if normalize(title)=='mash' else title
+        data=await self.get('search/tv',{'query':query,'language':'en-US','include_adult':'false',**({'first_air_date_year':year} if year else {})})
+        if not data or data.get('total_pages',1)>1:return []
+        accepted={normalize(title),normalize(query)}
         hits={x['id'] for x in data.get('results',[]) if type(x.get('id')) is int and not x.get('adult')
-              and normalize(title) in (normalize(x.get('name')),normalize(x.get('original_name')))
+              and accepted.intersection((normalize(x.get('name')),normalize(x.get('original_name'))))
               and (year is None or str(x.get('first_air_date',''))[:4]==str(year))}
-        return next(iter(hits)) if len(hits)==1 else None
+        return sorted(hits) if len(hits)<=5 else []
     async def check(self,a,b,label):
-        tid=await self.identity(a)
-        if not tid:return 'provider_identity_review'
-        successful=False
-        for locale in ('en-US','es-ES','es-MX'):
-            data=await self.get(f"tv/{tid}/season/{b['season']}",{'language':locale})
-            if not data:continue
-            successful=True
-            for ep in data.get('episodes',[]):
-                if ep.get('season_number')==b['season'] and ep.get('episode_number')==b['episodes'][0] and normalize(ep.get('name'))==normalize(label):
-                    return 'provider_episode_agreement'
-        return 'provider_episode_review' if successful else 'provider_unavailable'
+        ids=await self.identities(a)
+        if not ids:return 'provider_identity_review',None
+        successful=False;missing=False;matches=set()
+        for tid in ids:
+            returned=False
+            for locale in ('en-US','es-ES','es-MX'):
+                data=await self.get(f"tv/{tid}/season/{b['season']}",{'language':locale})
+                if not data:continue
+                returned=True;successful=True
+                if any(ep.get('season_number')==b['season'] and ep.get('episode_number')==b['episodes'][0] and normalize(ep.get('name'))==normalize(label) for ep in data.get('episodes',[])):
+                    matches.add(tid);break
+            # For same-title candidates, missing seasons may indicate the
+            # production simply lacks this season, but cannot prove it here.
+            if not returned:missing=True
+        if len(matches)>1:return 'provider_multiple_episode_matches',None
+        if len(matches)==1:
+            tid=next(iter(matches))
+            if len(ids)==1:return 'provider_episode_agreement',tid
+            if missing:return 'provider_unique_match_other_edition_unverified',tid
+            return 'provider_unique_edition_episode_agreement',tid
+        return ('provider_episode_review' if successful else 'provider_unavailable'),None
 
 async def main():
     from pymongo import AsyncMongoClient
@@ -137,7 +150,7 @@ async def main():
             targets[key][category]+=1
             if category not in ('filename_agreement','provider_episode_agreement','cdl_restored','mst3k_feature_year_verified','caption_agreement') and len(examples[category])<12:
                 examples[category].append({'target':key[0],'source':b.get('show'),'name':str(b.get('name',''))[:160]})
-        needs=[]
+        needs=[];matched_editions=defaultdict(Counter)
         for j,r in archives:
             a=r.get('after_fields') or {};b=r.get('before') or {}
             why=baseline(j,r,physical.get(b.get('_id'),[]))
@@ -153,7 +166,9 @@ async def main():
                 for i in range(0,len(needs),40):
                     batch=needs[i:i+40]
                     result=await asyncio.gather(*(provider.check(a,b,label) for a,b,label in batch))
-                    for (a,b,_),why in zip(batch,result):record(a,b,why)
+                    for (a,b,_),(why,tid) in zip(batch,result):
+                        record(a,b,why)
+                        if tid:matched_editions[(a['show'],a.get('year'))][tid]+=1
                 calls=api.calls;errors=provider.errors
         else:
             for a,b,_ in needs:record(a,b,'provider_unavailable')
@@ -164,6 +179,8 @@ async def main():
         print('MERGE_AUDIT_SUMMARY',json.dumps(summary,ensure_ascii=False),flush=True)
         for row in rows:
             if row['moves']>=10 or 'suspicious_destination_title' in row['counts']:print('MERGE_AUDIT_TARGET',json.dumps(row,ensure_ascii=False),flush=True)
+        for (title,year),matches in sorted(matched_editions.items(),key=lambda kv:kv[0][0]):
+            if title in ('MASH','MacGyver','Lost in Space') or len(matches)>1:print('MERGE_AUDIT_EDITIONS',json.dumps({'title':title,'year':year,'tmdb_episode_matches':dict(matches)}),flush=True)
         for reason,items in examples.items():print('MERGE_AUDIT_EXAMPLES',json.dumps({'reason':reason,'items':items[:3]},ensure_ascii=False),flush=True)
         Path('merge-audit-summary.json').write_text(json.dumps({'summary':summary,'targets':rows,'examples':examples},ensure_ascii=False,indent=2))
     finally:
