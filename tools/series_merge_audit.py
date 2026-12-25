@@ -128,7 +128,7 @@ class Provider:
               and (year is None or str(x.get('first_air_date',''))[:4]==str(year))}
         return sorted(hits) if len(hits)<=5 else []
     async def check(self,a,b,label):
-        candidate,full_label=label if isinstance(label,tuple) else (label,'')
+        candidate,full_label=label if isinstance(label,tuple) else (label,explicit_episode_label(b))
         ids=await self.identities(a)
         if not ids:return 'provider_identity_review',None
         successful=False;missing=False;matches=set()
