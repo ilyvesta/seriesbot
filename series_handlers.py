@@ -530,7 +530,8 @@ async def resolution_screen(ctx,sid,season,res,page=0,lo=None,hi=None,back_resul
     else:
         rows.append([Btn("Close","ss:close")])
     title=files[0].show if files else "Series"; label=res if res!="unknown" else "Unknown resolution"
-    return f"<b>{_e(title)} · {_e(_season_label(season))} · {_e(label)}</b>\n{total} episode file(s)",rows
+    note="\nThe selected quality is no longer listed; available alternative qualities are shown." if items and all(sub for _,sub in items) else ""
+    return f"<b>{_e(title)} · {_e(_season_label(season))} · {_e(label)}</b>\n{total} episode file(s){note}",rows
 
 async def goto_screen(ctx,sid,season,res,level=0,lo=None,hi=None):
     _,items,_,by_ep=await _resolution_items(ctx,sid,season,res)
@@ -3869,6 +3870,11 @@ async def open_show_by_id(ctx, show, uid: int, sid: str, season=None, resolution
         return
     if season is None:
         t, r = await show_screen(ctx, target, uid=uid)
+    elif not await _show_files(ctx, target, season):
+        # Website summaries can be older than the live catalogue. Never
+        # silently open a different numbered season for a stale deep link.
+        t = f"<b>{_e(d.get('title') or 'Series')} · {_e(_season_label(season))}</b>\nThis season is no longer indexed. Choose an available season."
+        r = [[Btn("All seasons", f"ss:show:{target}")], [Btn("Close", "ss:close")]]
     elif episode is not None:
         t, r = await episode_screen(ctx, target, season, episode, strict_season=True)
     elif resolution is not None:
