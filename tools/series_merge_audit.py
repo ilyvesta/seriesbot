@@ -17,7 +17,7 @@ EVIDENCE=('name','caption','ext',*NUMBER,'special','part','absolute')
 TECH_TRAIL=re.compile(r'\b(?:19|20)\d{2}\s+(?:2160|1440|1080|720|576|540|480|360|240)p?$',re.I)
 
 def values(doc,fields):
-    return tuple(doc.get(k) for k in fields)
+    return tuple((doc.get(k) or '') if k=='caption' else bool(doc.get(k)) if k in ('special','absolute') else doc.get(k) for k in fields)
 
 def contains(text,word):
     return bool(normalize(word)) and (' '+normalize(word)+' ') in (' '+normalize(text)+' ')
