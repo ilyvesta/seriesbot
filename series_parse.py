@@ -1116,6 +1116,17 @@ def parse_series(raw: str, rules=None) -> SeriesParsed:
     are marked and must be corroborated by the catalogue at ingestion/repair."""
     from layouts175 import parse_layout, opaque
     raw=(raw or '').strip()
+    # Observed ADrama export: the number after the explicit year and before
+    # the codec/HDTV tail is a quality label missing its p. Never remove a
+    # bare number from an ordinary title. Re-use the normal parser on the
+    # normalized filename and retain the exact unmodified raw filename.
+    bare=re.fullmatch(r'(?i)(@?ADrama_Lovers?[ ._-]+EP0*(\d{1,4})[ ._-]+.+?[ ._-]+((?:19|20)\d{2})[ ._-]+)(2160|1440|1080|720|576|540|480|360|240)([ ._-]+x26[45][ ._-]+HDTV\.(?:mkv|mp4|avi))',raw)
+    if bare:
+        repaired=parse_series(bare[1]+bare[4]+'p'+bare[5],rules)
+        if (repaired.kind=='episode' and repaired.season==0 and repaired.episodes==(int(bare[2]),)
+            and repaired.year==int(bare[3]) and repaired.resolution==bare[4]+'p'
+            and not repaired.special and not repaired.part and not repaired.absolute):
+            return replace(repaired,raw=raw,rule_hits=(*repaired.rule_hits,'adrama_bare_resolution'))
     # Check the actual filename before any layout or caption can disguise it.
     ext=raw.rsplit('.',1)[-1].casefold() if '.' in raw else ''
     if ext in NON_INDEXABLE_EXTS and ext not in SUB_EXTS | {"idx"}:
