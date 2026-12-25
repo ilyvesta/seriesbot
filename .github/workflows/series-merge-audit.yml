@@ -1,0 +1,34 @@
+name: Series merge journal audit (read only)
+on:
+  push:
+    branches: [series-merge-audit-reviewed-20261225]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: vesta-series-merge-audit
+  cancel-in-progress: false
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m unittest test_adrama_bare_resolution test_uploader_prefix_guards test_wider_parser_audit test_series_merge_audit test_cdl_recovery test_group_repair test_mst3k_repair -v
+      - name: Check archived moves against live files and episode metadata
+        env:
+          SERIES_MONGO_URI: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI || secrets.SERIES_MONGO_URI }}
+          SERIES_MONGO_URI_2: ${{ secrets.SERIES_MAINTENANCE_MONGO_URI_2 || secrets.SERIES_MONGO_URI_2 }}
+          SERIES_DB: ${{ secrets.SERIES_DB }}
+          SERIES_DB_2: ${{ secrets.SERIES_DB_2 }}
+          TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
+        run: python tools/series_merge_audit.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: series-merge-audit-summary
+          path: merge-audit-summary.json
+          retention-days: 3
