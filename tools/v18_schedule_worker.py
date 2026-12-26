@@ -23,6 +23,8 @@ from schedule_identity import expand_bindings
 import aiohttp
 from digest_v18 import collection
 
+from tools.digest_preview import preview_digest
+
 async def main(apply=False,anime_only=False):
     cache_key="anime_schedule" if anime_only else "schedule"
     clients=[AsyncMongoClient(os.environ[k],serverSelectionTimeoutMS=15000,socketTimeoutMS=60000)
@@ -87,9 +89,7 @@ async def main(apply=False,anime_only=False):
         if not anime_only and since<until:
             with patch("digest_v18.snapshot",AsyncMock(return_value=data)):
                 draft=await build_digest_draft(ctx,since,until)
-            entries=[draft["entries"][sid] for sid in draft["order"]]
-            assert all(float(entries[i].get("popularity",0))>=float(entries[i+1].get("popularity",0)) for i in range(len(entries)-1))
-            summary["preview"]={"selected":len(entries),"scored":sum(bool(x.get("popularity")) for x in entries),"message_chars":len(format_digest_post(entries,"",digest_footer(settings),digest_group_link(settings))) if entries else 0,"titles":[e["title"] for e in entries]}
+            summary["preview"]=preview_digest(draft,lambda items:format_digest_post(items,"",digest_footer(settings),digest_group_link(settings)))
         out=Path("schedule-preview");out.mkdir(exist_ok=True)
         (out/"summary.json").write_text(json.dumps(summary,indent=2,ensure_ascii=False))
         (out/"schedule.json").write_text(json.dumps(data,ensure_ascii=False,separators=(",",":")))
