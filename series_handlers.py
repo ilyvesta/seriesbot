@@ -4184,8 +4184,17 @@ async def build_digest_draft(ctx, since: float, until: float, mode: str = "new",
         others.append({"sid": sid, "title": str(doc.get("title") or sid), "year": doc.get("year"), "n": info["n"]})
         if len(others) >= 300:
             break
+    # Admin/workflow diagnostics only. These counts must not change selection
+    # or turn lacking schedule/episode evidence into automatic publication.
+    diagnostics={"indexed_shows":len(pool),"manual_eligible":len(manual),
+                 "verified_schedule_eligible":len(set(pool)&set(slots)),
+                 "eligible_with_manual_inclusions":len(eligible|set(base)),
+                 "outside_eligibility":len(set(pool)-eligible-set(base)),
+                 "held_without_entry":len((eligible|set(base))-set(entries)),
+                 "publishable_entries":len(entries),"explicitly_excluded":len(set(entries)&set(excluded)),
+                 "selected":len(order[:cap]),"not_selected":len(set(entries)-set(order[:cap]))}
     return {"mode": mode, "since": float(since), "until": float(until), "cap": cap, "order": order[:cap],
-            "dropped": dropped, "entries": entries, "others": others, "sel": 0, "manual_order":bool(prior), "manual_included":included, "manual_excluded":excluded, "shows_map": {k: {"title": v.get("title"), "year": v.get("year")} for k, v in shows_map.items() if k in {o["sid"] for o in others}}}
+            "dropped": dropped, "entries": entries, "others": others, "sel": 0, "manual_order":bool(prior), "manual_included":included, "manual_excluded":excluded, "selection_diagnostics":diagnostics, "shows_map": {k: {"title": v.get("title"), "year": v.get("year")} for k, v in shows_map.items() if k in {o["sid"] for o in others}}}
 
 
 def format_digest_post(entries: list[dict], bot_username: str, footer: str, group_link: str = "") -> str:

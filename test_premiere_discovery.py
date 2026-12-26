@@ -56,3 +56,20 @@ class Premieres(unittest.IsolatedAsyncioTestCase):
                 raise AssertionError(path)
         data=await discover(API(),NOW)
         self.assertEqual(data["shows"][0]["episodes"],SHOW["episodes"])
+
+class DigestPreviewOrder(unittest.TestCase):
+    def test_manual_order_is_valid_and_diagnostic_counts_survive(self):
+        from tools.digest_preview import preview_digest
+        high={"sid":"high","title":"High","year":2026,"summary":"S01 E02","popularity":100}
+        low={"sid":"low","title":"Low","year":2026,"summary":"S01 E01","popularity":1}
+        draft={"order":["low","high"],"cap":2,"entries":{"high":high,"low":low},"manual_order":True,"selection_diagnostics":{"indexed_shows":8,"selected":2}}
+        render=lambda entries: "\n".join(e["title"] for e in entries)
+        result=preview_digest(draft,render)
+        self.assertEqual(result["titles"],["Low","High"])
+        self.assertEqual(result["selection"],{"indexed_shows":8,"selected":2})
+        self.assertTrue(result["manual_order"])
+        with self.assertRaisesRegex(RuntimeError,"ranking"):
+            preview_digest({**draft,"manual_order":False},render)
+        self.assertEqual(preview_digest({**draft,"order":["high","low"],"manual_order":False},render)["selected"],2)
+        with self.assertRaisesRegex(RuntimeError,"invalid"):
+            preview_digest({**draft,"order":["low","low"]},render)
