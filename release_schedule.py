@@ -118,7 +118,7 @@ def is_anime(row):
 
 async def discover(api,now=None,pinned=(),anime_only=False):
     today=local_now(now).date(); start=today-timedelta(days=LOOKBACK); end=today+timedelta(days=LOOKAHEAD)
-    candidates={}; trends={}; trending_rows={}
+    candidates={}; trends={}; trending_rows={}; premieres={}
     pinned_ids=list(dict.fromkeys(x for x in pinned if type(x) is int and x>0))[:40]
     for window in ("day","week"):
         data=await api.get("trending/tv/"+window)
@@ -132,6 +132,15 @@ async def discover(api,now=None,pinned=(),anime_only=False):
         for r in data.get("results",[]):
             if type(r.get("id")) is int and r["id"]>0 and not r.get("adult") and relevant(r) and (not anime_only or is_anime(r)):candidates[r["id"]]=r
         if page>=int(data.get("total_pages") or 1):break
+    if not anime_only:
+        # Separate premiere discovery prevents established long-running titles
+        # from crowding new scripted shows out of the dated discovery pages.
+        for page in (1,2):
+            data=await api.get("discover/tv",{"first_air_date.gte":start.isoformat(),"first_air_date.lte":end.isoformat(),
+                 "sort_by":"popularity.desc","include_adult":"false","with_genres":"|".join(map(str,sorted(SCRIPTED))),"page":page})
+            for r in data.get("results",[]):
+                if type(r.get("id")) is int and r["id"]>0 and not r.get("adult") and relevant(r):premieres[r["id"]]=r
+            if page>=int(data.get("total_pages") or 1):break
     # Explicitly tracked productions are checked even outside the discovery pages.
     ids=list(pinned_ids)
     # The exceptions can be absent from scripted discover results.
@@ -145,6 +154,7 @@ async def discover(api,now=None,pinned=(),anime_only=False):
         ids += [tid for tid in sorted(trending_rows,key=lambda tid:(-popularity(trending_rows[tid]),tid)) if tid not in ids]
     else:
         ids += [tid for tid in sorted(trending_rows,key=lambda tid:(min(trends[tid].values()),-popularity(trending_rows[tid]),tid)) if tid not in ids][:30]
+        ids += [r["id"] for r in sorted(premieres.values(),key=priority_key) if r["id"] not in ids][:25]
         ids+= [r["id"] for r in sorted(candidates.values(),key=lambda r:(-popularity(r),r["id"])) if r["id"] not in ids]
     ids=ids[:60 if anime_only else MAX_SHOWS]
     async def details(tid):
@@ -162,7 +172,15 @@ async def discover(api,now=None,pinned=(),anime_only=False):
         seasons=[]
         for sn in sorted(season_ids):
             seasons.append(await api.get(f"tv/{tid}/season/{sn}"))
+        # TMDB sometimes exposes the just-aired/next episode in show details
+        # before the season response is complete. Merge only exact numbered dates.
+        known=extract_episodes(tid,[{"episodes":[d.get(k) or {} for k in ("last_episode_to_air","next_episode_to_air")]}],start,end)
         episodes=extract_episodes(tid,seasons,start,end)
+        byslot={(r["season"],r["episode"]):r for r in episodes}
+        for e in known:
+            key=(e["season"],e["episode"])
+            if key not in byslot:byslot[key]=e
+        episodes=sorted(byslot.values(),key=lambda r:(r["air_date"],r["season"],r["episode"]))
         return {"tmdb":tid,"title":str(d.get("name") or "")[:150],"first_air_date":d.get("first_air_date"),
                 "popularity":popularity(d),"votes":int(d.get("vote_count") or 0),
                 "genre_ids":[g["id"] for g in d.get("genres",[]) if "id" in g],"type":d.get("type"),"trending":trends.get(tid,{}),"episodes":episodes,"pinned":tid in pinned_ids,
@@ -228,12 +246,19 @@ def briefing_rows(data,rows,now=None):
     by=defaultdict(list)
     for r in rows:by[r["tmdb"]].append(r)
     selected=[]
+    day=local_now(now).date()
+    # Separate bounded popularity lane for current premieres, even if they
+    # have not yet appeared in the top 20 trending or been indexed.
+    premieres=[s for s in data.get("shows",[]) if (d:=date_value(s.get("first_air_date"))) and day-timedelta(days=LOOKBACK)<=d<=day+timedelta(days=LOOKAHEAD) and relevant(s) and any(r["season"]==1 and r["episode"]==1 for r in by[s["tmdb"]])]
+    popular_premieres={s["tmdb"] for s in sorted(premieres,key=priority_key)[:20]}
     for show in data.get("shows",[]):
         tid=show["tmdb"];items=by[tid]
         if not items or not relevant(show):continue
         pinned=bool(show.get("pinned")) or normalize(show.get("title")) in EXCEPTIONS
         trend=show.get("trending") or {}
-        trending=any(type(rank) is int and 1<=rank<=20 for rank in trend.values())
+        rank=min((rank for rank in trend.values() if type(rank) is int and rank>0),default=999)
+        trending=rank<=20
+        premiere=tid in popular_premieres
         active=any(r.get("sid") and (r.get("status")=="available" or r.get("active_season")) for r in items)
         genres=set(show.get("genre_ids") or ())
         max_season=max((r["season"] for r in items),default=0)
@@ -245,12 +270,14 @@ def briefing_rows(data,rows,now=None):
             if genres & UNSCRIPTED and normalize(show.get("title")) not in EXCEPTIONS:continue
             if high_volume:continue
             if max_season>15 and not (active and trending):continue
-            if not (trending or active):continue
+            if not (trending or active or premiere):continue
         for item in items:
             r=dict(item)
             st=schedule_status(r["air_date"],r.get("status")=="available",now)
             if not r.get("sid") and st in ("missing","awaiting"):st="identity_review"
             r["status"]=st
-            selected.append((not pinned,not trending,not active,r))
-    selected.sort(key=lambda x:(x[:3],priority_key(x[3]),x[3]["air_date"],x[3]["season"],x[3]["episode"]))
+            r["premiere"]=premiere
+            r["premiere_episode"]=premiere and r["season"]==1 and r["air_date"]==show.get("first_air_date")
+            selected.append((not pinned,not premiere,rank,not active,r))
+    selected.sort(key=lambda x:(x[:4],priority_key(x[4]),x[4]["air_date"],x[4]["season"],x[4]["episode"]))
     return [r for *_,r in selected]
