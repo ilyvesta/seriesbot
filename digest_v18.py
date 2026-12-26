@@ -173,16 +173,17 @@ async def briefing(ctx,client,data,now=None):
     rows=data.get("availability")
     if rows is None:return  # only the external reconciler supplies a briefing snapshot
     rows=briefing_rows(data,rows,now)
-    groups=[("Missing releases","missing"),("Awaiting files","awaiting"),("Identity review / new releases","identity_review"),("Expected today","expected_today"),("Upcoming releases","upcoming")]
-    lines=["<b>Vesta · Series release briefing</b>","Current trending, actively indexed and explicitly tracked shows. TMDB dates; catalogue availability as of last refresh."]
+    groups=[("New series premieres","premiere"),("Missing releases","missing"),("Awaiting files","awaiting"),("Identity review / new releases","identity_review"),("Expected today","expected_today"),("Upcoming releases","upcoming")]
+    lines=["<b>Vesta · Series release briefing</b>","Trending, popular premieres and active shows. TMDB dates; catalogue availability at last refresh."]
     for label,status in groups:
-        subset=[r for r in rows if r["status"]==status]
-        lines.append(f"\\n<b>{label} ({len(subset)})</b>".replace("\\n","\n"))
+        subset=[r for r in rows if r.get("premiere_episode")] if status=="premiere" else [r for r in rows if r["status"]==status and not (r.get("premiere_episode"))]
+        lines.append(f"\n<b>{label} ({len(subset)})</b>")
         by={}
-        for r in subset:by.setdefault((r["tmdb"],r["season"],r["air_date"],r["title"]),[]).append(r["episode"])
-        for (_,sn,day,title),eps in list(by.items())[:8]:
+        for r in subset:by.setdefault((r["tmdb"],r["season"],r["air_date"],r["title"],r["status"]),[]).append(r["episode"])
+        for (_,sn,day,title,st),eps in list(by.items())[:8]:
             nums=", ".join(f"E{n:02d}" for n in sorted(set(eps))[:12])
-            lines.append(f"{html.escape(title[:90])} · S{sn:02d} {nums} · {day}")
+            state=" · "+st.replace("_"," ") if status=="premiere" else ""
+            lines.append(f"{html.escape(title[:90])} · S{sn:02d} {nums} · {day}{state}")
     try:await col.insert_one({"_id":key,"status":"pending","created":time.time()})
     except DuplicateKeyError:return
     from handlers import notify_admins

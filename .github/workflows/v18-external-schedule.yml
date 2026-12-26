@@ -3,6 +3,8 @@ on:
   push:
     branches: [main, v18]
     paths: ['.github/workflows/v18-external-schedule.yml']
+  pull_request:
+    paths: ['release_schedule.py', 'schedule_identity.py', 'digest_v18.py', 'test_premiere_discovery.py', '.github/workflows/v18-external-schedule.yml']
   workflow_dispatch:
     inputs:
       apply_cache:
@@ -10,8 +12,8 @@ on:
         type: boolean
         default: false
   schedule:
-    # Lagos 07:43 and 12:13. Scheduled runs require this file on the default branch.
-    - cron: '43 6 * * *'
+    # Six bounded refreshes, including before the 08:00 briefing and 13:00 digest (Lagos).
+    - cron: '43 2,6,14,18,22 * * *'
     - cron: '13 11 * * *'
 permissions:
   contents: read
@@ -41,7 +43,7 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements.txt
       - name: Preview against live catalogue (read only)
-        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.apply_cache)
+        if: github.event_name == 'push' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.apply_cache)
         env:
           TMDB_READ_TOKEN: ${{ secrets.TMDB_READ_TOKEN }}
           SERIES_MONGO_URI: ${{ secrets.SERIES_MONGO_URI }}
