@@ -18,7 +18,7 @@ from multidb import FederatedDB
 from series_catalog import MongoSeriesCatalog
 from series_handlers import get_digest_shows
 from series_metadata import registry
-from release_schedule import fetch_schedule,catalogue_status,local_now,TMDB
+from release_schedule import fetch_schedule,catalogue_status,local_now,TMDB,briefing_rows
 from schedule_identity import expand_bindings
 import aiohttp
 from digest_v18 import collection
@@ -56,6 +56,16 @@ async def main(apply=False,anime_only=False):
                  "new_schedule_bindings":len(data["bindings"]),"binding_summary":data["binding_summary"],"request_count":data["request_count"],"cache_bytes":len(encoded),"catalogue_writes":0,
                  "telegram_posts":0,"cache_written":False,
                  "top":[{"title":s["title"],"popularity":s["popularity"],"episodes":len(s["episodes"])} for s in data["shows"][:10]]}
+        if not anime_only:
+            selected=briefing_rows(data,data["availability"])
+            seen=set();summary["premieres"]=[]
+            for row in selected:
+                tid=row["tmdb"]
+                if not row.get("premiere_episode") or tid in seen:continue
+                seen.add(tid)
+                items=[r for r in selected if r["tmdb"]==tid and r.get("premiere_episode")]
+                summary["premieres"].append({"title":row["title"],"tmdb":tid,"verified":bool(row["sid"]),"episode_statuses":dict(Counter(r["status"] for r in items))})
+                if len(seen)>=20:break
         if apply:
             col=collection(ctx)
             # Abort if an older prototype created an independent cache on the first cluster.
@@ -79,7 +89,7 @@ async def main(apply=False,anime_only=False):
                 draft=await build_digest_draft(ctx,since,until)
             entries=[draft["entries"][sid] for sid in draft["order"]]
             assert all(float(entries[i].get("popularity",0))>=float(entries[i+1].get("popularity",0)) for i in range(len(entries)-1))
-            summary["preview"]={"selected":len(entries),"scored":sum(bool(x.get("popularity")) for x in entries),"message_chars":len(format_digest_post(entries,"",digest_footer(settings),digest_group_link(settings))) if entries else 0}
+            summary["preview"]={"selected":len(entries),"scored":sum(bool(x.get("popularity")) for x in entries),"message_chars":len(format_digest_post(entries,"",digest_footer(settings),digest_group_link(settings))) if entries else 0,"titles":[e["title"] for e in entries]}
         out=Path("schedule-preview");out.mkdir(exist_ok=True)
         (out/"summary.json").write_text(json.dumps(summary,indent=2,ensure_ascii=False))
         (out/"schedule.json").write_text(json.dumps(data,ensure_ascii=False,separators=(",",":")))
