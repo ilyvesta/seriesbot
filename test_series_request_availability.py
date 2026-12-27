@@ -149,6 +149,38 @@ class ScopeTests(Fixture):
         self.assertFalse(await st.record_request_notice(req,1))
 
 class HandlerTests(Fixture):
+    def test_search_bare_year_is_not_episode(self):
+        from series_handlers import _parse_search_target
+        for text,expected in [
+            ("Harry Potter 2026",("Harry Potter",None,None,2026)),
+            ("Harry Potter (2026)",("Harry Potter",None,None,2026)),
+            ("Doctor Who (2005) S01E04",("Doctor Who",1,4,2005)),
+            ("The Body S01 2026",("The Body",1,None,2026)),
+            ("One Piece E2026",("One Piece",None,2026,None)),
+            ("One Piece 1102",("One Piece",None,1102,None)),
+            ("1923",("1923",None,None,None)),
+            ("The 100 (2014)",("The 100",None,None,2014)),
+        ]:
+            self.assertEqual(_parse_search_target(text),expected,text)
+
+
+    async def test_yearless_exact_show_is_offered_without_false_missing_episode(self):
+        from series_handlers import search
+        a=self.cat.add("Harry Potter")
+        self.cat.search_shows=AsyncMock(return_value=[])
+        self.cat.bump_user_stat=AsyncMock()
+        self.ctx.settings=AsyncMock(return_value={})
+        self.ctx.series_sessions={}
+        self.ctx.watch=Mock()
+        self.ctx.store.add_miss=AsyncMock()
+        self.ctx.bot_username="SeriesBot"
+        show=AsyncMock(return_value=None)
+        with patch("search_experience.query_attributes"),patch("search_experience.result",AsyncMock()):
+            await search(self.ctx,N(),show,1,"Harry Potter 2026")
+        self.cat.search_shows.assert_awaited_once_with("Harry Potter",10,0,year=2026)
+        self.ctx.store.add_miss.assert_not_awaited()
+        self.assertTrue(any(b.data==f"ss:show:{a}" for row in show.await_args.args[1] for b in row))
+
     async def test_submission_and_reconciliation(self):
         from series_handlers import submit_series_request,reconcile_requests_once
         a=self.cat.add("Example",2020);self.cat.file(a,1,(1,))

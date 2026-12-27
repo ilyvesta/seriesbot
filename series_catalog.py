@@ -643,10 +643,14 @@ class MongoSeriesCatalog:
         q=core_key(normalize(query)); tokens=[re.escape(x) for x in q.split() if x]
         if not q: return {},q
         return {"$or":[{"key":{"$regex":"^"+re.escape(q)}},{"key":{"$regex":".*"+".*".join(tokens)+".*"}}]},q
-    async def search_shows(self, query: str, limit: int = 10, offset: int = 0) -> list[dict]:
+    async def search_shows(self, query: str, limit: int = 10, offset: int = 0, *, year: int | None = None) -> list[dict]:
         filt,q=self._search_filter(query)
         if not q: return []
-        key=("search",q,int(limit),int(offset)); cached=self._cache_get(key)
+        exact={"key":q}
+        if year is not None:
+            exact["year"]=year
+            filt={**filt,"year":year}
+        key=("search",q,int(limit),int(offset),year); cached=self._cache_get(key)
         if cached is not None: return [dict(x) for x in cached]
         projection={"title":1,"year":1,"count":1,"added":1,"key":1}
         # Exact catalogue identities always lead, but do not suppress other
@@ -655,9 +659,9 @@ class MongoSeriesCatalog:
         rows=[]
         skip=max(0,int(offset)); take=max(1,int(limit))
         # First page needs no exact count: a short exact page gives the count.
-        exact_count=await self.shows.count_documents({"key":q}) if skip else None
+        exact_count=await self.shows.count_documents(exact) if skip else None
         if exact_count is None or skip<exact_count:
-            exact_cur=self.shows.find({"key":q},projection).sort([("year",1),("title",1)]).skip(skip).limit(take)
+            exact_cur=self.shows.find(exact,projection).sort([("year",1),("title",1)]).skip(skip).limit(take)
             exact_rows=[d async for d in exact_cur]
             rows.extend(exact_rows)
             take-=len(exact_rows)
@@ -670,10 +674,11 @@ class MongoSeriesCatalog:
             rows.extend([d async for d in other_cur])
         if revision == self._search_revision: self._cache_set(key,rows)
         return rows
-    async def count_search_shows(self,query):
+    async def count_search_shows(self,query,*,year=None):
         filt,q=self._search_filter(query)
         if not q: return 0
-        key=("count",q); cached=self._cache_get(key)
+        if year is not None:filt={**filt,"year":year}
+        key=("count",q,year); cached=self._cache_get(key)
         if cached is not None: return cached
         revision = self._search_revision
         n=await self.shows.count_documents(filt)
@@ -683,7 +688,7 @@ class MongoSeriesCatalog:
         if not key:return []
         filt={"key":key}
         if year is not None:filt["year"]=year
-        rows=[d async for d in self.shows.find(filt,{"title":1,"year":1,"key":1}).limit(31)]
+        rows=[d async for d in self.shows.find(filt,{"title":1,"year":1,"key":1,"count":1}).limit(31)]
         return list({str(d["_id"]):d for d in rows}.values())
 
     async def request_show(self,sid):

@@ -85,6 +85,8 @@ def _parse_search_target(query):
     q=(query or "").strip()
     q=re.sub(r"(?i)\b(?:2160p|1440p|1080p|720p|576p|480p|360p|240p|4k|x265|x264|hevc|avc)\b"," ",q)
     q=re.sub(r"(?i)^\[[^]]+\]\s*","",q)
+    from series_request_availability import _year
+    q,year=_year(q.strip())
     season=episode=None
     # Explicit combined forms, allowing punctuation separators.
     pats=[r"(?i)(?:^|[\s._-])s(\d{1,2})[\s._-]*e(?:p)?[\s._-]*(\d{1,4})(?=$|[\s._-])",
@@ -105,12 +107,19 @@ def _parse_search_target(query):
     if episode is None:
         m=re.search(r"(?i)(?:^|[\s._-])(?:episodes?|eps?|ep|e|#)[\s._-]*(\d{1,4})\s*$",q)
         if m: episode=int(m.group(1)); q=q[:m.start()]
-    if episode is None:
+    # A bare four-digit release year is not an episode. Explicit E2026 is
+    # still allowed for long-running series. Check again after removing scope.
+    q,inner_year=_year(q.strip())
+    if year is not None and inner_year is not None and year!=inner_year:
+        return (query or "").strip(),None,None,None
+    year=year or inner_year
+    if episode is None and year is None:
         m=re.search(r"(?:^|[\s._-])(\d{1,4})\s*$",q)
-        if m and int(m.group(1))>0: episode=int(m.group(1)); q=q[:m.start()]
+        if m and q[:m.start()].strip() and int(m.group(1))>0 and not 1900<=int(m.group(1))<=2099:
+            episode=int(m.group(1)); q=q[:m.start()]
     q=re.sub(r"(?i)\b(?:2160p|1440p|1080p|720p|576p|480p|360p|240p|4k|x265|x264|hevc|avc)\b"," ",q)
     q=re.sub(r"[._]+"," ",q); q=re.sub(r"\s+"," ",q).strip(" -–—[]()")
-    return q,season,episode
+    return q,season,episode,year
 
 
 def request_redirect(ctx,decision):
@@ -215,7 +224,7 @@ async def search(ctx, client, show, uid: int, query: str, group: bool=False):
     if selection:
         await selection_search(ctx,show,uid,selection,group,started)
         return
-    clean_query, target_season, target_episode = _parse_search_target(query)
+    clean_query, target_season, target_episode, target_year = _parse_search_target(query)
     search_query = clean_query or query
     ctx.stats.add("s")
     ctx.stats.add("search_group" if group else "search_private")
@@ -225,18 +234,32 @@ async def search(ctx, client, show, uid: int, query: str, group: bool=False):
     except Exception: pass
     # Exact full-title identity wins before interpreting a trailing number as an episode.
     raw_key=core_key(normalize(query))
-    if target_episode is not None and target_season is None:
+    if target_year is not None and target_season is None and target_episode is None:
+        # Real titles ending in a year-like number (e.g. Class of 1999)
+        # still take precedence over release-year interpretation.
+        literal=await catalog.request_exact_shows(raw_key,None)
+        if literal:
+            search_query=query.strip();target_year=None
+    if target_year is None and target_episode is not None and target_season is None:
         exact_full=await catalog.get_show(show_id(query.strip()))
         if exact_full:
             search_query=query.strip(); target_episode=None; target_season=None
-    if target_season is None and target_episode is not None and raw_key:
+    if target_year is None and target_season is None and target_episode is not None and raw_key:
         raw_matches=await catalog.search_shows(query,10,0)
         if any(core_key(normalize(d.get("title", "")))==raw_key for d in raw_matches):
             search_query=query.strip()
             target_episode=None
-    candidates=await catalog.search_shows(search_query,10,0)
-    total=len(candidates) if len(candidates)<10 else await catalog.count_search_shows(search_query)
-    if not total and target_episode is not None:
+    year_filter={"year":target_year} if target_year is not None else {}
+    candidates=await catalog.search_shows(search_query,10,0,**year_filter)
+    total=len(candidates) if len(candidates)<10 else await catalog.count_search_shows(search_query,**year_filter)
+    yearless_choice=False
+    if not total and target_year is not None:
+        # Some imported shows have no known release year. Let the user
+        # explicitly choose an exact yearless title instead of inventing a
+        # missing episode or silently selecting a different dated remake.
+        candidates=[d for d in await catalog.request_exact_shows(core_key(normalize(search_query)),None) if d.get("year") is None]
+        total=len(candidates);yearless_choice=bool(candidates)
+    if not total and target_episode is not None and target_year is None:
         # A trailing bare number is only an episode when the remaining title resolves.
         # Otherwise retry the untouched full text as a title (e.g. a title ending in 100).
         full_candidates=await catalog.search_shows(query.strip(),10,0)
@@ -252,7 +275,7 @@ async def search(ctx, client, show, uid: int, query: str, group: bool=False):
     # skip the title screen and take the user directly to that season's resolutions.
     # An exact title is a ranking signal, not a reason to hide other catalogue
     # candidates. Only bypass the chooser when the query has one result total.
-    chosen=candidates[0] if total==1 and candidates else None
+    chosen=candidates[0] if total==1 and candidates and not yearless_choice else None
     if chosen:
         sid=chosen.get("_id",chosen.get("sid"))
         if target_episode is not None:
@@ -291,7 +314,7 @@ async def search(ctx, client, show, uid: int, query: str, group: bool=False):
         now=time.monotonic()
         ctx.series_sessions={k:v for k,v in ctx.series_sessions.items() if v.get("until",0)>now}
         if len(ctx.series_sessions)>=400: ctx.series_sessions.pop(next(iter(ctx.series_sessions)),None)
-        all_rows=candidates if total<=len(candidates) else await catalog.search_shows(search_query,min(total,300),0)
+        all_rows=candidates if total<=len(candidates) else await catalog.search_shows(search_query,min(total,300),0,**year_filter)
         snapshot=[{"_id":str(d.get("_id",d.get("sid"))),"title":d.get("title","Series"),"year":d.get("year"),"count":int(d.get("count",0))} for d in all_rows]
         ctx.series_sessions[(sent.chat.id,sent.id)]={"origin":"results","owner":uid,"group":bool(group),"research_result":True,"query":search_query[:100],"page":0,"target_season":target_season,"target_episode":target_episode,"rows":snapshot,"total":total,"until":now+1800}
         ctx.watch(sent.chat.id,sent.id,await _result_ttl(ctx,group))

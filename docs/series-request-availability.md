@@ -7,3 +7,5 @@ Existing requests are checked in the normal ten-minute request job instead of on
 Admin command: `/requests audit` is read-only and reports the current bounded sample's supported, partial, ambiguous and unresolved requests. Neither this audit nor CI performs catalogue writes, file deletion or Telegram notifications. The periodic notices and new-request guard become active only after deployment.
 
 Retain ambiguous or incomplete requests for review. The administrator's audit is capped at 500 open requests; the reconciliation job pages through the full backlog.
+
+Search also distinguishes a bare release year from an episode number. A matching dated show is prioritized; a yearless exact title is offered as a choice. Explicit episode syntax (for example E2026) remains supported. Existing malformed requests are not rewritten automatically.
