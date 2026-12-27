@@ -1,0 +1,9 @@
+# Series request availability
+
+Every search request, missing-season/episode action and supporter custom batch uses the same read-only assessment of the series catalogue before saving a request. Exact title and release-year matches take precedence; ambiguous identities are not silently selected. A request for a particular episode, range, language, codec, quality or file type is satisfied only by evidence for that precise scope. A whole-season request is not satisfied by a few episode files; an explicit complete pack is required. Unclear wording, issues with existing files, and unsupported version descriptions are left for manual handling. Subtitle files, previews, special/part files, and known missing/mismatched sources do not count as regular video episodes.
+
+Existing requests are checked in the normal ten-minute request job instead of on each upload. The job scans up to 100 open requests per pass in key order, wrapping after the final request, sends at most 60 notices per pass, respects Telegram flood waits and backs off failed deliveries. A successful delivery is acknowledged per subscriber in the request record. The request is closed only when all current subscribers are acknowledged; a later subscriber or a failed delivery cannot be silently dropped. These are request-record changes only, not catalogue-file changes. Evidence from a verified source or stored reusable reference establishes indexing, not a guarantee of successful Telegram delivery.
+
+Admin command: `/requests audit` is read-only and reports the current bounded sample's supported, partial, ambiguous and unresolved requests. Neither this audit nor CI performs catalogue writes, file deletion or Telegram notifications. The periodic notices and new-request guard become active only after deployment.
+
+Retain ambiguous or incomplete requests for review. The administrator's audit is capped at 500 open requests; the reconciliation job pages through the full backlog.

@@ -1,0 +1,30 @@
+name: Series request regression
+on:
+  pull_request:
+    paths:
+      - series_request_availability.py
+      - series_catalog.py
+      - series_handlers.py
+      - handlers.py
+      - store.py
+      - multidb.py
+      - normalize.py
+      - group_search.py
+      - episode_queries.py
+      - test_*.py
+      - .github/workflows/series-request-regression.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q series_request_availability.py series_catalog.py series_handlers.py handlers.py store.py
+      - run: python -m unittest test_series_request_availability test_handler_flows test_episode_queries test_web_season_links test_media_quota_request test_media_reference test_nonvideo_guard test_group_search test_series_metadata test_digest_v18 test_digest_curation test_anime_details test_anime_automation test_release_filename test_wider_parser_audit -v

@@ -113,6 +113,45 @@ def _parse_search_target(query):
     return q,season,episode
 
 
+def request_redirect(ctx,decision):
+    from series_request_availability import links, show_label
+    if decision.state=="unready":
+        return "The catalogue is loading. Please try again shortly.",[]
+    if decision.state=="choose":
+        body="<b>Which series?</b>\n"+ "\n".join(_e(show_label(d)) for d in decision.shows[:10])
+        body+="\nSearch with the release year if you mean a different series."
+    else:
+        body="<b>Already indexed</b>\n"+_e(show_label(decision.shows[0]))
+        body+="\nOpen the results to check the files."
+    return body,links(decision,getattr(ctx,"bot_username",""))
+
+
+async def submit_series_request(ctx,client,uid,text,*,sid=None,custom=False):
+    """All normal, supporter and season/episode actions share one guard."""
+    from series_request_availability import assess,request_text
+    decision=await assess(ctx,text,sid)
+    if decision.state not in ("allow","partial"):
+        return decision,False,True
+    # Canonicalize exact physical scopes only; preserve all unusual version
+    # wording. A selected yearless show needs its own key, not a shared one.
+    query=text.strip()
+    selected=str(decision.shows[0]["_id"]) if len(decision.shows)==1 else sid
+    if len(decision.shows)==1 and not decision.spec.specific:
+        d=decision.shows[0]
+        query=request_text(d,decision.spec.season,decision.spec.episodes)
+    key=_request_key(query+(f" [{selected}]" if selected and decision.shows and not decision.shows[0].get("year") else ""))
+    count,new,added=await ctx.store.add_request(key,query,uid,sid=selected)
+    if added:ctx.stats.add("r")
+    notified=True
+    supporter=await ctx.is_supporter(uid)
+    if new or (added and (custom or count%5==0 or supporter)):
+        label="⭐ [SUPPORTER] " if supporter else ""
+        scope="Episode" if decision.spec.episodes else ("Season" if decision.spec.season is not None else "Series")
+        notified=await notify_inbox(ctx,client,f"{label}<b>Series request — {scope}</b>\n<code>{_e(query)}</code>\nRequesters: {count}",
+            [[Btn("✅ Done",f"ar:done:{key}"),Btn("💬 Reply",f"ar:rep:{key}"),Btn("🗑️ Delete",f"ar:rm:{key}")]])
+    return decision,added,notified
+
+
 async def results_screen(ctx,query,page=0,target_season=None,target_episode=None,rows_override=None,total_override=None):
     catalog=ctx.series_catalog; page_size=10
     actual_total=await catalog.count_search_shows(query) if rows_override is None else int(total_override or len(rows_override))
@@ -145,6 +184,9 @@ async def _missing_series(ctx,show,uid,query,request,group,started=None):
     from group_search import allow_miss
     if group and not allow_miss(await ctx.settings(),query,"series"):
         ctx.stats.add("group_ignored_miss");return
+    if len(request)>240:
+        await show("Please shorten the series title and requested episode or version to 240 characters or fewer.")
+        return
     ctx.stats.add("m")
     ctx.stats.add("miss_group" if group else "miss_private")
     await ctx.store.add_miss(request)
@@ -153,7 +195,7 @@ async def _missing_series(ctx,show,uid,query,request,group,started=None):
         now=time.monotonic()
         ctx.series_sessions={k:v for k,v in ctx.series_sessions.items() if v.get("until",0)>now}
         if len(ctx.series_sessions)>=400:ctx.series_sessions.pop(next(iter(ctx.series_sessions)),None)
-        ctx.series_sessions[(sent.chat.id,sent.id)]={"origin":"miss","owner":uid,"group":bool(group),"until":now+1800,"request":request[:100]}
+        ctx.series_sessions[(sent.chat.id,sent.id)]={"origin":"miss","owner":uid,"group":bool(group),"until":now+1800,"request":request}
         ctx.watch(sent.chat.id,sent.id,await _result_ttl(ctx,group))
     from search_experience import result
     await result(ctx,show,sent,group,False,started)
@@ -1377,41 +1419,38 @@ async def callback(ctx,client,cb,head,arg):
             await ctx.series_catalog.save_watchlist(uid,sids)
             st=ctx.series_sessions.get((msg.chat.id,msg.id),{}); t,r=await show_screen(ctx,arg,uid=uid,back_results=st.get("origin")=="results",back_discover=st.get("discover_which") if st.get("origin")=="discover" else None,group=is_group_msg)
             await edit(t,r); await cb.answer(msgtext,show_alert=False); return True
-        if head=="reqshow":
-            st=ctx.series_sessions.get((msg.chat.id,msg.id),{})
-            query=st.get("request") if st.get("origin")=="miss" and st.get("owner")==uid and st.get("until",0)>time.monotonic() else None
-            if not query and not is_group_msg:query=ctx.series_pending_requests.pop(uid,None)
-            if not query: await cb.answer("That request expired. Search again.",show_alert=True); return True
-            key=_request_key(query)
-            people,is_new,added=await ctx.store.add_request(key,query,uid)
-            if added: ctx.stats.add("r")
-            if is_new or (added and (people % 5 == 0 or await ctx.is_supporter(uid))):
-                qkey=key
-                await notify_inbox(ctx,client,f"{'⭐ [SUPPORTER] ' if await ctx.is_supporter(uid) else ''}<b>New series request</b>\nTitle: <code>{_e(query)}</code>\nRequester: <code>{uid}</code>\nRequesters: {people}",[[Btn("✅ Done",f"ar:done:{qkey}"),Btn("💬 Reply",f"ar:rep:{qkey}"),Btn("🗑️ Delete",f"ar:rm:{qkey}")]])
-            await edit(f"Request submitted for <b>{_e(query)}</b>. I'll notify you if it is added.",[[Btn("Close","ss:close")]])
-            await cb.answer("Request submitted."); return True
-        if head=="reqseason":
-            sid,season=arg.rsplit(":",1); d=await ctx.series_catalog.get_show(sid)
-            existing=await ctx.series_catalog.show_files(sid,int(season))
-            if existing: await cb.answer("That season already exists.",show_alert=True); return True
-            query=f"{d.get('title','Series') if d else 'Series'} Season {season}"
-            key=_request_key(query)
-            people,is_new,added=await ctx.store.add_request(key,query,uid)
-            if added: ctx.stats.add("r")
-            await ctx.series_catalog.tag_request(key,sid)
-            if is_new or (added and (people % 5 == 0 or await ctx.is_supporter(uid))): await notify_inbox(ctx,client,f"{'⭐ [SUPPORTER] ' if await ctx.is_supporter(uid) else ''}<b>Series request — Season</b>\n<code>{_e(query)}</code>\nRequesters: {people}",[[Btn("✅ Done",f"ar:done:{key}"),Btn("💬 Reply",f"ar:rep:{key}"),Btn("🗑️ Delete",f"ar:rm:{key}")]])
-            await cb.answer("Season request sent.",show_alert=True); return True
-        if head=="reqep":
-            sid,season,ep=arg.split(":",2); d=await ctx.series_catalog.get_show(sid)
-            already=await ctx.series_catalog.show_files(sid,int(season))
-            if any(int(ep) in f.episodes for f in already if f.kind!="pack"): await cb.answer("That episode already exists.",show_alert=True); return True
-            query=f"{d.get('title','Series') if d else 'Series'} Season {season} Episode {ep}"
-            key=_request_key(query)
-            people,is_new,added=await ctx.store.add_request(key,query,uid)
-            if added: ctx.stats.add("r")
-            await ctx.series_catalog.tag_request(key,sid)
-            if is_new or (added and (people % 5 == 0 or await ctx.is_supporter(uid))): await notify_inbox(ctx,client,f"{'⭐ [SUPPORTER] ' if await ctx.is_supporter(uid) else ''}<b>Series request — Episode</b>\n<code>{_e(query)}</code>\nRequesters: {people}",[[Btn("✅ Done",f"ar:done:{key}"),Btn("💬 Reply",f"ar:rep:{key}"),Btn("🗑️ Delete",f"ar:rm:{key}")]])
-            await cb.answer("Episode request sent.",show_alert=True); return True
+        if head in ("reqshow","reqseason","reqep"):
+            from series_request_availability import request_text
+            sid=None
+            if head=="reqshow":
+                st=ctx.series_sessions.get((msg.chat.id,msg.id),{})
+                query=st.get("request") if st.get("origin")=="miss" and st.get("owner")==uid and st.get("until",0)>time.monotonic() else None
+                if not query and not is_group_msg:query=ctx.series_pending_requests.pop(uid,None)
+                if not query:await cb.answer("That request expired. Search again.",show_alert=True);return True
+            else:
+                parts=arg.split(":")
+                if len(parts)!=(2 if head=="reqseason" else 3) or not all(p.isdigit() for p in parts[1:]):
+                    await cb.answer("Search again to select the season or episode.",show_alert=True);return True
+                sid=parts[0]
+                d=await ctx.series_catalog.get_show(sid)
+                if not d:
+                    sid=await ctx.series_catalog.resolve_alias(sid)
+                    d=await ctx.series_catalog.get_show(sid)
+                if not d:await cb.answer("This series entry has changed. Search again.",show_alert=True);return True
+                sn=int(parts[1]);eps=(int(parts[2]),) if head=="reqep" else ()
+                if sn>9999 or (eps and not 1<=eps[0]<=9999):
+                    await cb.answer("Invalid season or episode.",show_alert=True);return True
+                query=request_text(d,sn,eps)
+            decision,added,_=await submit_series_request(ctx,client,uid,query,sid=sid)
+            if decision.state not in ("allow","partial"):
+                body,rows=request_redirect(ctx,decision)
+                await edit(body,rows+[[Btn("Close","ss:close")]])
+                await cb.answer("Please check the results.",show_alert=False);return True
+            if head=="reqshow":
+                await edit(f"{'Request submitted' if added else 'Already requested'} for <b>{_e(query)}</b>. I'll notify you if it is added.",
+                           [[Btn("Close","ss:close")]])
+            await cb.answer("Request submitted." if added else "You're already waiting for this request.",show_alert=True)
+            return True
         if head=="mergepick_abs":
             if not ctx.is_admin(uid): await cb.answer("Admins only.",show_alert=True); return True
             state=getattr(ctx,"pending_series_merge",{}).get(uid)
@@ -1704,25 +1743,60 @@ async def notify_followers(ctx,client,f):
                 await asyncio.sleep(0.05)
             except Exception:
                 log.info("could not notify series follower %s; they may not have started the bot",uid)
-    # Resolve a request only when the newly indexed file satisfies its requested scope.
-    norm=core_key(normalize(f.show))
-    for req in await ctx.store.open_requests(100):
-        query=core_key(normalize(req.get("text","")))
-        if not norm or norm not in query:
-            continue
-        qraw=str(req.get("text",""))
-        sm=re.search(r"(?i)\bseason\s+(\d{1,2})\b",qraw)
-        em=re.search(r"(?i)\bepisode\s*(\d{1,4})\b",qraw)
-        if sm and int(sm.group(1))!=f.season:
-            continue
-        if em and int(em.group(1)) not in f.episodes:
-            continue
-        for uid in req.get("users",[]):
-            try:
-                await client.send_message(uid,f"Your requested series item <b>{_e(req.get('text',''))}</b> has been added to the library.",parse_mode=ParseMode.HTML)
-            except Exception: pass
-        await ctx.store.close_request(req["key"])
-        ctx.stats.add("request_fulfilled")
+
+    # Pending requests are reconciled by a single periodic task, not on every
+    # incoming file. This avoids substring matches, overlapping deliveries and
+    # excessive reads while large imports are running.
+
+
+async def reconcile_requests_once(ctx,client,*,notice_cap=60,scan_cap=100):
+    from series_request_availability import assess,links
+    if not getattr(ctx,"ready",False) or not getattr(ctx,"series_catalog",None):return 0
+    now=time.monotonic()
+    if getattr(ctx,"_request_flood_until",0)>now:return 0
+    backoff={k:v for k,v in getattr(ctx,"_request_notice_backoff",{}).items() if v>now}
+    ctx._request_notice_backoff=backoff
+    after=getattr(ctx,"_request_scan_after",None)
+    batch=await ctx.store.scan_open_requests(after,scan_cap)
+    if not batch and after is not None:
+        ctx._request_scan_after=None
+        batch=await ctx.store.scan_open_requests(None,scan_cap)
+    closed=attempts=0
+    for req in batch:
+        try:
+            decision=await assess(ctx,req["text"],req.get("sid"))
+            if decision.state!="available":
+                ctx._request_scan_after=req["key"]
+                continue
+            rows=links(decision,getattr(ctx,"bot_username",""))
+            body=f"<b>{_e(req['text'])}</b> — your requested item is indexed.\nOpen the results to check the files."
+            for uid in set(req["users"])-set(req.get("notified",[])):
+                if attempts>=notice_cap:return closed
+                retry=(req["key"],req.get("ts"),uid)
+                if backoff.get(retry,0)>now:continue
+                live=await ctx.store.get_request(req["key"])
+                if (not live or not live.get("open") or live["text"]!=req["text"] or live.get("ts")!=req.get("ts")
+                    or live.get("sid")!=req.get("sid") or uid not in live["users"] or uid in live.get("notified",[])):continue
+                attempts+=1
+                try:
+                    await client.send_message(uid,body,parse_mode=ParseMode.HTML,reply_markup=kb(rows))
+                except FloodWait as exc:
+                    ctx._request_flood_until=time.monotonic()+max(1,int(exc.value))+1
+                    return closed
+                except Exception:
+                    if len(backoff)<2000:backoff[retry]=now+6*3600
+                    continue
+                await ctx.store.record_request_notice(req,uid)
+                await asyncio.sleep(.05)
+            if await ctx.store.close_notified_request(req):
+                closed+=1
+                ctx.stats.add("request_fulfilled")
+        except Exception:
+            log.exception("series request reconciliation failed")
+        ctx._request_scan_after=req["key"]
+    if len(batch)<scan_cap:ctx._request_scan_after=None
+    return closed
+
 
 _REPARSE_FIELDS=("kind","season","episodes","absolute","ep_title","special","special_label","part",
                  "resolution","source","codec","languages","group","tags","ext")

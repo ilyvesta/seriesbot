@@ -679,6 +679,33 @@ class MongoSeriesCatalog:
         n=await self.shows.count_documents(filt)
         if revision == self._search_revision: self._cache_set(key,n)
         return n
+    async def request_exact_shows(self, key, year):
+        if not key:return []
+        filt={"key":key}
+        if year is not None:filt["year"]=year
+        rows=[d async for d in self.shows.find(filt,{"title":1,"year":1,"key":1}).limit(31)]
+        return list({str(d["_id"]):d for d in rows}.values())
+
+    async def request_show(self,sid):
+        return await self.shows.find_one({"_id":sid},{"title":1,"year":1,"key":1})
+
+    async def request_seasons(self,sid):
+        return {int(x) for x in await self.files.distinct("season",{"sid":sid}) if isinstance(x,int)}
+
+    async def request_has_loose(self,sid):
+        return bool(await self.files.find_one({"sid":sid,"season":0,"kind":"episode","episodes.0":{"$exists":True}},{"_id":1}))
+
+    async def request_evidence(self,sid,season,episodes):
+        # Use the indexed sid/season/episodes fields across BOTH clusters.
+        # Never load reusable Telegram identifiers or captions into this check.
+        filt={"sid":sid,"source_state":{"$nin":["missing","mismatch"]},
+              "$or":[{"source_state":"verified"},{"tg_file_id":{"$type":"string","$ne":""}}]}
+        if season is not None:filt["season"]=season
+        if episodes:filt.update(kind="episode",episodes={"$in":list(episodes)})
+        projection={k:1 for k in ("kind","season","episodes","name","ext","resolution","source","codec",
+                                  "languages","tags","special","part","ep_title")}
+        return [d async for d in self.files.find(filt,projection,batch_size=250).limit(2500)]
+
     async def get_show(self,sid):
         key=("show",str(sid)); cached=self._cache_get(key)
         if cached is not None: return dict(cached)
