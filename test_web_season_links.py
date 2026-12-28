@@ -34,7 +34,7 @@ class WebSeasonLinks(unittest.IsolatedAsyncioTestCase):
         with patch.object(sh,'_show_files',AsyncMock(return_value=[])),patch.object(sh,'season_screen',AsyncMock()) as season,patch.object(sh,'episode_screen',AsyncMock()) as episode:
             await sh.open_show_by_id(ctx,show,1,SID,season=8,episode=2)
             season.assert_not_awaited();episode.assert_not_awaited()
-            self.assertIn('no longer indexed',show.await_args.args[0])
+            self.assertIn('unavailable',show.await_args.args[0])
             self.assertEqual(show.await_args.args[1][0][0].data,f'ss:show:{TARGET}')
 
     async def test_absolute_alias_and_mixed_season(self):

@@ -6,6 +6,7 @@ from series_catalog import SUB_EXTS, from_message, show_id
 from ui import Btn
 from handlers import kb, edit_of, notify_inbox
 from normalize import normalize, core_key
+from parse import human_size
 from pyrogram.errors import FloodWait
 
 log=logging.getLogger("seriesbot.series")
@@ -61,7 +62,7 @@ _PAGE_SIZE = 12
 
 
 def _file_label(f):
-    size = f"{max(1, round(f.size / 1048576))} MB" if f.size else "Size unknown"
+    size = human_size(f.size) if f.size else "Size unknown"
     bits = [size]
     bits.extend(x for x in (f.resolution, f.codec, f.source) if x)
     if f.group:
@@ -138,8 +139,8 @@ async def results_screen(ctx,query,page=0,target_season=None,target_episode=None
     buttons.append([Btn("Close","ss:close")])
     pages=max(1,(total+page_size-1)//page_size)
     destination = f" · Season {target_season}" if target_season is not None else ""
-    count_label="300+ matches" if actual_total>300 else f"{actual_total} match(es)"
-    return f"<b>Series results</b>{destination} · {count_label} · page {page+1}/{pages}\nChoose a series:",buttons,actual_total
+    count_label="300+ matches" if actual_total>300 else f"{actual_total} result{'s' if actual_total!=1 else ''}"
+    return f"<b>Series results</b>{destination} · {count_label} · page {page+1}/{pages}",buttons,actual_total
 
 async def _missing_series(ctx,show,uid,query,request,group,started=None):
     from group_search import allow_miss
@@ -148,7 +149,7 @@ async def _missing_series(ctx,show,uid,query,request,group,started=None):
     ctx.stats.add("m")
     ctx.stats.add("miss_group" if group else "miss_private")
     await ctx.store.add_miss(request)
-    sent=await show(f"No series found for <b>{_e(query)}</b>.\nPlease check the spelling and season or episode number. If correct, request it below.",[[Btn("Request this series","ss:reqshow")],[Btn("Close","ss:close")]])
+    sent=await show(f"No series found for <b>{_e(query)}</b>.\nCheck the title or request it below.",[[Btn("Request this series","ss:reqshow")],[Btn("Close","ss:close")]])
     if sent:
         now=time.monotonic()
         ctx.series_sessions={k:v for k,v in ctx.series_sessions.items() if v.get("until",0)>now}
@@ -163,7 +164,7 @@ async def search(ctx, client, show, uid: int, query: str, group: bool=False):
     started=time.monotonic()
     catalog=getattr(ctx,"series_catalog",None)
     if not catalog:
-        await show("The series catalogue is still starting. Please try again shortly.")
+        await show("Starting up. Try again shortly.")
         return
     from episode_queries import parse_selection
     try: selection=parse_selection(query)
@@ -273,7 +274,7 @@ async def selection_screen(ctx,sid,season,episodes,page=0,back_results=False):
     text=f"<b>{_e(title)} · S{season:02d}</b>\nRequested: {_e(label)}\n{len(present)}/{len(wanted)} episodes · {len(videos)} file versions"
     if missing:
         missing_label=compact(missing)
-        text+="\nNot indexed: "+_e(missing_label if len(missing_label)<=180 else f"{len(missing)} requested episodes")
+        text+="\nUnavailable: "+_e(missing_label if len(missing_label)<=180 else f"{len(missing)} requested episodes")
     if pages>1:text+=f"\nPage {page+1}/{pages}"
     rows=[[Btn(f"{compact(f.episodes)} · {_file_label(f)}"[:60],f"ss:file:{f.uid}")] for f in videos[page*_PAGE_SIZE:(page+1)*_PAGE_SIZE]]
     nav=[]
@@ -362,7 +363,7 @@ def _display_season_numbers(files):
 
 async def show_screen(ctx, sid, page=0, uid=None, back_results=False, back_discover=None, group=False):
     files=await _show_files(ctx,sid)
-    if not files:return "This series has no indexed files.",[[Btn("Back to search","ss:back")]]
+    if not files:return "No files available for this series.",[[Btn("Back to search","ss:back")]]
     show=files[0].show; year=files[0].year
     seasons=_display_season_numbers(files)
     if len(seasons)==1:
@@ -387,7 +388,7 @@ async def show_screen(ctx, sid, page=0, uid=None, back_results=False, back_disco
     if seasons:
         gaps=[n for n in range(seasons[0],seasons[-1]+1) if n not in set(seasons)] if seasons[0]<1900 else []
         for n in gaps[:8]: rows.append([Btn(f"Request missing season {n}",f"ss:reqseason:{sid}:{n}")])
-    rows.append([Btn("🔔 Follow this show" if not (uid is not None and sid in await ctx.series_catalog.watchlist(uid)) else "✅ Following · tap to unfollow","ss:save:"+sid)])
+    rows.append([Btn("🔔 Follow this show" if not (uid is not None and sid in await ctx.series_catalog.watchlist(uid)) else "Unfollow","ss:save:"+sid)])
     if uid is not None and ctx.is_admin(uid) and not group:
         picked = sid in _all_curated_sids(await ctx.settings())
         rows.append([Btn("Unpick" if picked else "Hand-pick", f"ss:pick:{sid}"), Btn("Curated lists", "ss:curated:menu")])
@@ -395,7 +396,7 @@ async def show_screen(ctx, sid, page=0, uid=None, back_results=False, back_disco
     elif back_discover: rows.append([Btn("‹ Back to list",f"ss:discover:{back_discover}"), Btn("‹ Discover","ss:discover:menu")])
     rows.append([Btn("Close","ss:close")])
     from series_metadata import decorate
-    return await decorate(ctx,sid,uid,f"<b>{_e(show)}{f' ({year})' if year else ''}</b>\nChoose a season · {len(seasons)} seasons:",rows,group)
+    return await decorate(ctx,sid,uid,f"<b>{_e(show)}{f' ({year})' if year else ''}</b>\n{len(seasons)} seasons",rows,group)
 
 async def season_screen(ctx,sid,season,uid=None,back_results=False,back_discover=None,group=False):
     files=await _show_files(ctx,sid,season)
@@ -411,7 +412,7 @@ async def season_screen(ctx,sid,season,uid=None,back_results=False,back_discover
         t,r=await resolution_screen(ctx,sid,season,ordered_res[0] or "unknown",0,back_results=back_results,back_discover=back_discover)
         if uid is not None:
             following=sid in await ctx.series_catalog.watchlist(uid)
-            r.append([Btn("✅ Following · tap to unfollow" if following else "🔔 Follow this show",f"ss:save:{sid}")])
+            r.append([Btn("Unfollow" if following else "🔔 Follow this show",f"ss:save:{sid}")])
         if uid is not None and ctx.is_admin(uid) and not group:
             picked = sid in _all_curated_sids(await ctx.settings())
             r.append([Btn("Unpick" if picked else "Hand-pick", f"ss:pick:{sid}"), Btn("Curated lists", "ss:curated:menu")])
@@ -435,7 +436,7 @@ async def season_screen(ctx,sid,season,uid=None,back_results=False,back_discover
     if subs: rows.append([Btn(f"Subtitles · {len(subs)} files",f"ss:subs:{sid}:{season}")])
     if uid is not None:
         following=sid in await ctx.series_catalog.watchlist(uid)
-        rows.append([Btn("✅ Following · tap to unfollow" if following else "🔔 Follow this show",f"ss:save:{sid}")])
+        rows.append([Btn("Unfollow" if following else "🔔 Follow this show",f"ss:save:{sid}")])
     if uid is not None and ctx.is_admin(uid) and not group:
         rows.append([Btn("Admin: episodes missing at every resolution",f"ss:missall:{sid}:{season}")])
         rows.append([Btn("Admin: inspect/remove a file",f"ss:adminfiles:{sid}:{season}")])
@@ -448,7 +449,7 @@ async def season_screen(ctx,sid,season,uid=None,back_results=False,back_discover
     rows.append([Btn("Close","ss:close")])
     title=files[0].show if files else "Series"; episode_count=len({e for f in videos for e in f.episodes})
     from series_metadata import decorate
-    return await decorate(ctx,sid,uid,f"<b>{_e(title)} · {_e(_season_label(season))}</b>\n{episode_count} episodes indexed. Choose a resolution:",rows,group)
+    return await decorate(ctx,sid,uid,f"<b>{_e(title)} · {_e(_season_label(season))}</b>\n{episode_count} episodes available",rows,group)
 
 async def _resolution_items(ctx,sid,season,res):
     files=await _show_files(ctx,sid,season); wanted=None if res=="unknown" else res
@@ -515,7 +516,7 @@ async def resolution_screen(ctx,sid,season,res,page=0,lo=None,hi=None,back_resul
         if len(unique_eps)>50 and not dated_view: nav_buttons.append(Btn("Go to episode",f"ss:goto:{sid}:{season}:{res}:0"))
         nav_buttons.append(Btn("‹ Latest episodes",f"ss:res:{sid}:{season}:{res}"))
         rows.append(nav_buttons)
-    if gaps and not ascending: rows.append([Btn("Find missing episodes",f"ss:missing:{sid}:{season}:{res}:{start}")])
+    if gaps and not ascending: rows.append([Btn("Other qualities & missing episodes",f"ss:missing:{sid}:{season}:{res}:{start}")])
     available_res={f.resolution or "unknown" for f in files if f.kind!="pack" and f.episodes and (f.ext or "").lower() not in SUB_EXTS and not getattr(f,"special",False)}
     show_seasons=await _show_seasons(ctx,sid)
     # Back always goes to the screen the user came from; search results are the last resort.
@@ -530,13 +531,13 @@ async def resolution_screen(ctx,sid,season,res,page=0,lo=None,hi=None,back_resul
     else:
         rows.append([Btn("Close","ss:close")])
     title=files[0].show if files else "Series"; label=res if res!="unknown" else "Unknown resolution"
-    note="\nThe selected quality is no longer listed; available alternative qualities are shown." if items and all(sub for _,sub in items) else ""
-    return f"<b>{_e(title)} · {_e(_season_label(season))} · {_e(label)}</b>\n{total} episode file(s){note}",rows
+    note="\nShowing other available qualities." if items and all(sub for _,sub in items) else ""
+    return f"<b>{_e(title)} · {_e(_season_label(season))} · {_e(label)}</b>\n{total} file version{'s' if total!=1 else ''}{note}",rows
 
 async def goto_screen(ctx,sid,season,res,level=0,lo=None,hi=None):
     _,items,_,by_ep=await _resolution_items(ctx,sid,season,res)
     eps=sorted({ep for f,_ in items for ep in f.episodes})
-    if not eps:return "No episodes indexed.",[[Btn("Close","ss:close")]]
+    if not eps:return "No episodes available.",[[Btn("Close","ss:close")]]
     rows=[]
     if len(eps)>=500 and level==0:
         ranges=[(a,min(a+99,max(eps))) for a in range(1,max(eps)+1,100)]
@@ -549,13 +550,12 @@ async def goto_screen(ctx,sid,season,res,level=0,lo=None,hi=None):
     rows.append([Btn("‹ Latest episodes",f"ss:res:{sid}:{season}:{res}")])
     files=await _show_files(ctx,sid,season); title=files[0].show if files else "Series"
     label=res if res!="unknown" else "Unknown resolution"
-    return f"<b>{_e(title)} · {_e(_season_label(season))} · {_e(label)}</b>\nGo to episode · Choose a starting episode:",rows
+    return f"<b>{_e(title)} · {_e(_season_label(season))} · {_e(label)}</b>\nGo to episode",rows
 
 
 async def missing_screen(ctx,sid,season,res,back_start=0):
     files,items,gaps,by_ep=await _resolution_items(ctx,sid,season,res)
-    wanted=None if res=="unknown" else res
-    missing=[ep for ep in gaps if not any(f.resolution==wanted and ep in f.episodes for f in files if f.kind!="pack")]
+    missing=list(gaps)
     rows=[]; listed=set()
     for ep in missing:
         versions=sorted(by_ep.get(ep,[]),key=_index_order,reverse=True)
@@ -564,11 +564,11 @@ async def missing_screen(ctx,sid,season,res,back_start=0):
             for f in versions:
                 if f.uid in listed: continue
                 listed.add(f.uid); nums=sorted(set(f.episodes)); label=f"E{nums[0]:02d}" if len(nums)==1 else f"E{nums[0]:02d}–E{nums[-1]:02d}"
-                rows.append([Btn(f"{label} · {f.resolution or 'Unknown'} · {f.size//1048576} MB",f"ss:file:{f.uid}")])
-    if not rows: rows=[[Btn("No unavailable episodes.","noop")]]
+                rows.append([Btn(f"{label} · {f.resolution or 'Unknown'} · {human_size(f.size) if f.size else 'Size unknown'}",f"ss:file:{f.uid}")])
+    if not rows: rows=[[Btn("All listed episodes have this quality.","noop")]]
     rows.append([Btn("Back",f"ss:respage:{sid}:{season}:{res}:{back_start}" if back_start else f"ss:res:{sid}:{season}:{res}")])
     title=files[0].show if files else "Series"
-    return f"<b>{_e(title)} · {_e(_season_label(season))} · {_e(res)}</b>\nMissing episodes · {len(missing)} unavailable",rows
+    return f"<b>{_e(title)} · {_e(_season_label(season))} · {_e(res)}</b>\n{len(missing)} episode{'s' if len(missing)!=1 else ''} not in this quality",rows
 
 
 def _ranges(nums):
@@ -608,7 +608,7 @@ async def episode_screen(ctx,sid,season,episode,back_results=False,back_discover
         from anime import episode_version
         versions=[f for f in versions if episode_version(f,episode)]
         if not versions:
-            return "That episode is no longer indexed.", []
+            return "That episode is unavailable.", []
         pages=(len(versions)+39)//40
         page=max(0,min(exact_page,pages-1))
         rows=[[Btn(f"{_epcode(f)} · {_file_label(f)}"[:60],f"ae:file:{f.uid}")] for f in versions[page*40:(page+1)*40]]
@@ -655,9 +655,9 @@ async def movies_screen(ctx,sid):
         size=f" · {int(movie.get('size',0))//1048576} MB" if movie.get("size") else ""
         label=(movie.get("name") or "Movie")[:42]
         rows.append([Btn(f"{label}{size}"[:60],f"ss:moviefile:{movie['_id']}")])
-    if not rows: rows=[[Btn("No linked movies.","noop")]]
+    if not rows: rows=[[Btn("No movies available.","noop")]]
     rows.append([Btn("‹ Back to show",f"ss:show:{sid}")])
-    return f"<b>{_e(title)} · Movies</b>\n{len(movies)} linked movie(s).",rows
+    return f"<b>{_e(title)} · Movies</b>\n{len(movies)} movie{'s' if len(movies)!=1 else ''}",rows
 
 async def specials_screen(ctx,sid,season):
     files=await _show_files(ctx,sid,season)
@@ -667,10 +667,10 @@ async def specials_screen(ctx,sid,season):
     for f in specials:
         label=f.special_label or _ep_label(f)
         rows.append([Btn(f"{label} · {_file_label(f)}"[:60],f"ss:file:{f.uid}")])
-    if not rows: rows=[[Btn("No specials indexed.","noop")]]
+    if not rows: rows=[[Btn("No specials available.","noop")]]
     rows.append([Btn("‹ Back to season",f"ss:season:{sid}:{season}")])
     title=files[0].show if files else "Series"
-    return f"<b>{_e(title)} · {_e(_season_label(season))} · Specials / OVA</b>\n{len(specials)} special file(s)",rows
+    return f"<b>{_e(title)} · {_e(_season_label(season))} · Specials / OVA</b>\n{len(specials)} special{'s' if len(specials)!=1 else ''}",rows
 
 async def subtitles_screen(ctx,sid,season,page=0):
     files=await _show_files(ctx,sid,season)
@@ -684,7 +684,7 @@ async def subtitles_screen(ctx,sid,season,page=0):
     if pages>1: rows.append([Btn("« first",f"ss:subspage:{sid}:{season}:0"),Btn("‹",f"ss:subspage:{sid}:{season}:{max(0,start-_PAGE_SIZE)}"),Btn(f"{start//_PAGE_SIZE+1}/{pages}","noop"),Btn("›",f"ss:subspage:{sid}:{season}:{start+_PAGE_SIZE}" if start+_PAGE_SIZE<total else "noop"),Btn("» last",f"ss:subspage:{sid}:{season}:{last_start}")])
     rows.append([Btn("‹ Back to season",f"ss:season:{sid}:{season}")])
     title=files[0].show if files else "Series"
-    return f"<b>{_e(title)} · {_e(_season_label(season))} · Subtitles</b>\n{total} file(s)",rows
+    return f"<b>{_e(title)} · {_e(_season_label(season))} · Subtitles</b>\n{total} file{'s' if total!=1 else ''}",rows
 
 def get_curated_lists(settings: dict) -> list[dict]:
     """Return normalized curated Discover lists, migrating legacy series_picks if needed."""
@@ -744,7 +744,7 @@ async def discover_menu(ctx, settings: dict | None = None) -> tuple[str, list]:
     if any(lst.get("sids") for lst in curated):
         rows.append([Btn("Surprise me", "ss:surprise")])
     rows.append([Btn("‹ Home", "nav:home"), Btn("Close", "ss:close")])
-    return "<b>Discover series</b>\nBrowse the catalogue.", rows
+    return "<b>Discover series</b>", rows
 
 
 async def curated_menu_screen(ctx) -> tuple[str, list]:
@@ -868,7 +868,7 @@ async def discover_screen(ctx,which,uid):
             d=await ctx.series_catalog.get_show(sid)
             if match(d):rows.append(d)
             if len(rows)>=12:break
-        title="Trending series (TMDB seed)"
+        title="Trending series"
         if not rows:rows=await ctx.series_catalog.popular_shows(12);title="Popular series"
     elif which.startswith("list:"):
         lid=which.split(":",1)[1]
@@ -979,13 +979,13 @@ async def deliver_file(ctx, client, chat_id: int, f, quiet=False):
             media=getattr(source,"document",None) or getattr(source,"video",None) or getattr(source,"audio",None)
             if not source or getattr(source,"empty",False) or not media:
                 if not getattr(f,"tg_file_id",None):
-                    if not quiet:await client.send_message(chat_id,"This file is currently unavailable from its storage channel. Its record has been retained for recovery.")
+                    if not quiet:await client.send_message(chat_id,"This file is unavailable. Try another version.")
                     return False
                 sent=await client.send_cached_media(chat_id,f.tg_file_id,caption=caption,parse_mode=ParseMode.HTML,
                     protect_content=bool(settings.get("protect",False)),reply_markup=rows)
             else:
                 if getattr(media,"file_unique_id",None)!=f.uid:
-                    if not quiet:await client.send_message(chat_id,"The storage reference no longer matches this file. Its record has been retained.")
+                    if not quiet:await client.send_message(chat_id,"This file is unavailable. Try another version.")
                     return False
                 await remember(ctx.series_catalog,f,source)
                 sent=await client.copy_message(chat_id=chat_id,from_chat_id=f.channel,message_id=f.message_id,
@@ -1235,7 +1235,7 @@ async def callback(ctx,client,cb,head,arg):
             if arg=="toggle":
                 hidden=not hidden
                 await cat.user_stats_col.update_one({"uid":int(uid)},{"$set":{"metadata_hidden":hidden}},upsert=True)
-            await edit("<b>Preferences</b>\nSeries information: "+("Hidden" if hidden else "Shown")+"\nFile delivery and existing quality navigation are unchanged.",[[Btn("Show series information" if hidden else "Hide series information","ss:prefs:toggle")],[Btn("‹ Home","nav:home")]])
+            await edit("<b>Preferences</b>\nSeries information: "+("Hidden" if hidden else "Shown"),[[Btn("Show series information" if hidden else "Hide series information","ss:prefs:toggle")],[Btn("‹ Home","nav:home")]])
             await cb.answer();return True
         if head=="discover":
             if arg=="activity":
@@ -1592,7 +1592,7 @@ async def callback(ctx,client,cb,head,arg):
         if head=="file":
             ctx.stats.add("file_tap_group" if is_group_msg else "file_tap_private")
             f=await ctx.series_catalog.get_file(arg)
-            if not f: await cb.answer("That file is no longer indexed.",show_alert=True); return True
+            if not f: await cb.answer("That file is unavailable.",show_alert=True); return True
             if getattr(getattr(msg,"chat",None),"type",None) in ("group","supergroup") or getattr(getattr(msg,"chat",None),"id",0)<0:
                 # Someone who has already started the bot and joined the required channels gets the file straight in their DM
                 # with a small "sent" notice, so they can tap many episodes in a row. Anyone else is sent to the bot once.
@@ -1615,17 +1615,17 @@ async def callback(ctx,client,cb,head,arg):
         if head=="mediainfo":
             f=await ctx.series_catalog.get_file(arg)
             if not f:
-                await cb.answer("That file is no longer indexed.",show_alert=True); return True
+                await cb.answer("That file is unavailable.",show_alert=True); return True
             from media_info import MediaInspector
             inspector = getattr(ctx, "media_inspector", None)
             if inspector is None:
                 inspector = MediaInspector()
                 ctx.media_inspector = inspector
             if uid in inspector._users:
-                await cb.answer("Your Media Information check is already running. Please wait.", show_alert=True); return True
+                await cb.answer("Still checking your previous file.", show_alert=True); return True
             if inspector.busy:
-                await cb.answer("Another Media Information check is currently running. Please try again after it finishes.", show_alert=True); return True
-            await cb.answer("Inspecting media information… This may take up to 120 seconds.")
+                await cb.answer("File details are busy. Try again shortly.", show_alert=True); return True
+            await cb.answer("Checking file details…")
             ok, text_out, _rep = await inspector.inspect(
                 client, uid, f.channel, f.message_id,
                 fallback_name=f.name or "", fallback_size=int(f.size or 0),
@@ -1638,7 +1638,7 @@ async def callback(ctx,client,cb,head,arg):
             return True
         if head=="report":
             f=await ctx.series_catalog.get_file(arg)
-            if not f: await cb.answer("That file is no longer indexed.",show_alert=True); return True
+            if not f: await cb.answer("That file is unavailable.",show_alert=True); return True
             reasons=[("l","Wrong language"),("d","Dubbed, not original"),("a","No sound / out of sync"),
                      ("p","Won't play / corrupted"),("e","Wrong episode / wrong show"),("q","Poor quality"),
                      ("s","Missing subtitles"),("o","Other")]
@@ -1655,7 +1655,7 @@ async def callback(ctx,client,cb,head,arg):
                 ]))
                 await cb.answer("Report cancelled."); return True
             f=await ctx.series_catalog.get_file(uidarg)
-            if not f: await cb.answer("That file is no longer indexed.",show_alert=True); return True
+            if not f: await cb.answer("That file is unavailable.",show_alert=True); return True
             labels={"l":"Wrong language","d":"Dubbed, not original","a":"No sound / out of sync","p":"Won't play / corrupted","e":"Wrong episode / wrong show","q":"Poor quality","s":"Missing subtitles","o":"Other"}
             total,reasons,fresh=await ctx.store.add_report(uidarg,code,uid)
             await msg.edit_reply_markup(kb([
@@ -3873,7 +3873,7 @@ async def open_show_by_id(ctx, show, uid: int, sid: str, season=None, resolution
     elif not await _show_files(ctx, target, season):
         # Website summaries can be older than the live catalogue. Never
         # silently open a different numbered season for a stale deep link.
-        t = f"<b>{_e(d.get('title') or 'Series')} · {_e(_season_label(season))}</b>\nThis season is no longer indexed. Choose an available season."
+        t = f"<b>{_e(d.get('title') or 'Series')} · {_e(_season_label(season))}</b>\nThis season is unavailable. Choose another season."
         r = [[Btn("All seasons", f"ss:show:{target}")], [Btn("Close", "ss:close")]]
     elif episode is not None:
         t, r = await episode_screen(ctx, target, season, episode, strict_season=True)

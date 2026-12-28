@@ -281,7 +281,7 @@ async def _send_reply_prompt(client, uid, text):
 async def _claim_prompt(client, uid, cid, receipt):
     label = "Donation receipt" if receipt else "Donation follow-up"
     action = "your receipt, screenshot or payment reference" if receipt else "your message or attachment about this donation"
-    await _send_reply_prompt(client, uid, f"<b>{label}</b> · <code>{escape(cid)}</code>\n\nReply to THIS message with {action}. Ordinary searches are not forwarded. Ignore this prompt to cancel.")
+    await _send_reply_prompt(client, uid, f"<b>{label}</b> · <code>{escape(cid)}</code>\n\nReply to this message with {action}.")
 
 
 def _approval_rows(cid=None):
@@ -301,9 +301,9 @@ def _film_request_key(title):
 
 async def _custom_request_prompt(ctx, client, uid):
     if not await ctx.is_supporter(uid):
-        await _send(client, uid, "Custom multi-title requests are an active supporter benefit. You can still request missing titles from normal searches.", [[Btn("Support / Donate", "nav:donate")]])
+        await _send(client, uid, "Multiple requests are a supporter benefit. You can still request a series from search results.", [[Btn("Support / Donate", "nav:donate")]])
         return
-    await _send_reply_prompt(client, uid, "<b>Supporter custom requests</b>\n\nReply to THIS message with one title per line (up to 20 titles per submission, 80 characters each). Include years or season/episode numbers if needed. You may submit further batches. Only request titles you could not find. Ignore this prompt to cancel.")
+    await _send_reply_prompt(client, uid, "<b>Supporter custom requests</b>\n\nReply to this message with up to 20 titles, one per line (80 characters each). Include the year or episode if needed.")
 
 
 async def cmd_supporter(ctx, client, m):
@@ -336,7 +336,7 @@ async def _supporter_reply(ctx, client, m):
         return False
     prompt = str(getattr(rep, 'text', '') or '')
     match = re.match(r'^(Donation receipt|Donation follow-up|Donation admin reply) · (cl_[a-zA-Z0-9_-]+)\n', prompt)
-    custom = prompt.startswith('Supporter custom requests\n\nReply to THIS message')
+    custom = prompt.startswith(('Supporter custom requests\n\nReply to THIS message', 'Supporter custom requests\n\nReply to this message'))
     if not match and not custom:
         return False
     uid = m.from_user.id
@@ -346,7 +346,7 @@ async def _supporter_reply(ctx, client, m):
         return True
     if custom:
         if not await ctx.is_supporter(uid):
-            await m.reply_text('Your supporter access is no longer active. Use normal search requests instead.')
+            await m.reply_text('Supporter access has ended. You can still request series from search results.')
             return True
         titles = [line.strip() for line in text.splitlines() if line.strip()]
         if not titles or len(titles) > 20 or any(len(t) > 80 or not core_key(normalize(t)) or t.startswith('/') for t in titles):
@@ -382,10 +382,10 @@ async def _supporter_reply(ctx, client, m):
                 notification_failed += 1
         note = f"Submitted {submitted} request(s); {duplicates} duplicate(s) skipped."
         if failed:
-            note += f" {failed} could not be saved; resend the batch to retry (saved entries are deduplicated)."
+            note += f" {failed} could not be submitted. Reply with the titles again to retry."
         if notification_failed:
-            note += f" {notification_failed} saved request(s) could not be sent to the admin inbox; they remain in the request list."
-        await m.reply_text(note + " You can reply to the custom request prompt with another batch.")
+            note += f" {notification_failed} request(s) are saved and awaiting review."
+        await m.reply_text(note + " Reply with more titles to request again.")
         return True
     kind, cid = match.groups()
     claim = await ctx.store.get_claim(cid)
@@ -698,13 +698,13 @@ async def deliver(ctx: Ctx, client, chat_id: int, rec: FileRec) -> bool:
                     sent=await client.send_cached_media(chat_id,rec.tg_file_id,caption=cap,parse_mode=HTML,
                         protect_content=bool(s.get("protect",False)),reply_markup=kb([[Btn("Report a problem", f"rep:{rec.uid}")]]))
                     if sent:break
-                await client.send_message(chat_id, "This file is currently unavailable from its storage channel. Its record has been retained for recovery. Try another version.")
+                await client.send_message(chat_id, "This file is unavailable. Try another version.")
                 return False
             from media_reference import remember
             source_media=getattr(src,"document",None) or getattr(src,"video",None) or getattr(src,"audio",None)
             if getattr(source_media,"file_unique_id",None)!=rec.uid:
                 log.warning("Source media identity changed; retained original record uid=%s",rec.uid)
-                if not False:await client.send_message(chat_id,"The storage reference no longer matches this file. Its record has been retained.")
+                if not False:await client.send_message(chat_id,"This file is unavailable. Try another version.")
                 return False
             await remember(ctx.store,rec,src)
             try:
@@ -731,7 +731,7 @@ async def deliver(ctx: Ctx, client, chat_id: int, rec: FileRec) -> bool:
             if ctx.first_time(f"ch-{rec.ch}"):
                 await notify_admins(ctx, client, f"⚠️ <b>Channel access error:</b> I cannot read file channel <code>{rec.ch}</code>. "
                                                  "Please verify the bot is an Administrator in that channel.")
-            await client.send_message(chat_id, "I can't access that file storage channel right now. Please notify the admin.")
+            await client.send_message(chat_id, "This file is unavailable. Try another version.")
             return False
         except RPCError as e:
             log.warning("copy RPCError: %s", e)
@@ -1338,6 +1338,9 @@ async def cmd_info(ctx: Ctx, client, m) -> None:
     if cmd == "help":
         t, rows = ui.help_screen(s)
         await show(t, rows)
+    elif cmd == "credits":
+        t, rows = ui.credits_screen()
+        await show(t, rows)
     elif cmd == "about":
         if getattr(ctx, "series_catalog", None):
             count=(await ctx.series_catalog.counts()).get("shows",0)
@@ -1514,6 +1517,8 @@ async def on_cb(ctx: Ctx, client, cb) -> None:
         img = p_imgs.get(arg) or p_imgs.get("welcome") or s.get("image")
         if arg == "help":
             t, rows = ui.help_screen(s)
+        elif arg == "credits":
+            t, rows = ui.credits_screen()
         elif arg == "about":
             count = ((await ctx.series_catalog.counts()).get("shows", 0)
                      if getattr(ctx, "series_catalog", None) is not None else len(ctx.index))
@@ -4888,7 +4893,7 @@ def register(client, ctx: Ctx) -> None:
     add(MessageHandler(_bind(ctx, cmd_supporter), filters.command(["supporters", "request", "donationclaim"]) & filters.private))
     add(MessageHandler(_bind(ctx, cmd_start), filters.command("start") & filters.private))
     add(MessageHandler(_bind(ctx, on_admin_cmd), filters.command(ADMIN_CMDS) & filters.private & admins))
-    add(MessageHandler(_bind(ctx, cmd_info), filters.command(["help", "about", "discover", "mylist", "donate", "survey"])))
+    add(MessageHandler(_bind(ctx, cmd_info), filters.command(["help", "about", "discover", "mylist", "donate", "survey", "credits"])))
     add(MessageHandler(_bind(ctx, on_successful_payment), filters.successful_payment & filters.private))
     add(PreCheckoutQueryHandler(_bind(ctx, on_pre_checkout)))
     add(MessageHandler(_bind(ctx, on_receipt_media), filters.private & (filters.photo | filters.document | filters.video | filters.animation)))
