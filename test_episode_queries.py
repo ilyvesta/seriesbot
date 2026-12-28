@@ -29,7 +29,7 @@ class SelectionIntegration(unittest.IsolatedAsyncioTestCase):
         cat=SimpleNamespace(show_files=AsyncMock(return_value=data),get_show=AsyncMock(return_value={"title":"Example"}))
         ctx=SimpleNamespace(series_catalog=cat)
         text,rows=await selection_screen(ctx,"a"*12,2,(3,4,5,7))
-        self.assertIn("Not indexed: E07",text)
+        self.assertIn("Unavailable: E07",text)
         self.assertIn("3/4 episodes",text)
         actions=[b.data for row in rows for b in row]
         actual=[a for a in actions if a and a.startswith("ss:file:")]
@@ -63,6 +63,6 @@ class SelectionIntegration(unittest.IsolatedAsyncioTestCase):
     def test_welcome_links(self):
         text,rows=home_screen({},"User",26948,846373,"SeriesBot")
         self.assertIn("26,948 series",text)
-        self.assertIn("846,373 indexed files",text)
+        self.assertIn("846,373 files",text)
         self.assertIn("https://t.me/SeriesBot?startgroup=true",[b.url for row in rows for b in row])
         self.assertIn("ss:prefs:menu",[b.data for row in rows for b in row])

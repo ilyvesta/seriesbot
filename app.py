@@ -199,15 +199,16 @@ async def main() -> None:
         from pyrogram.types import BotCommand
         await client.set_bot_commands([
             BotCommand("start", "Home"),
-            BotCommand("discover", "Browse lists"),
-            BotCommand("mylist", "Your watchlist"),
-            BotCommand("donate", "Support the bot"),
-            BotCommand("supporters", "Supporters Wall"),
-            BotCommand("request", "Supporter custom requests"),
-            BotCommand("donationclaim", "My donation claim"),
-            BotCommand("survey", "Community survey"),
-            BotCommand("help", "How it works"),
-            BotCommand("about", "About this bot"),
+            BotCommand("discover", "Discover"),
+            BotCommand("mylist", "Watchlist"),
+            BotCommand("donate", "Support"),
+            BotCommand("supporters", "Supporters"),
+            BotCommand("request", "Supporter requests"),
+            BotCommand("donationclaim", "My donations"),
+            BotCommand("survey", "Survey"),
+            BotCommand("help", "Help"),
+            BotCommand("about", "About"),
+            BotCommand("credits", "Credits"),
         ])
     except Exception:
         log.warning("couldn't set the command menu", exc_info=True)

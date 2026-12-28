@@ -40,9 +40,9 @@ async def enabled(ctx,uid,group=False):
         return not p.get("metadata_hidden")
     except Exception:return True
 def poster(r):return "https://image.tmdb.org/t/p/w500"+r["poster"]
-def lines(r,full=False):
+def lines(r,full=False,show_year=True):
     e=lambda x:html.escape(str(x or ""))
-    vals=[str(r["premiere_year"])]
+    vals=[str(r["premiere_year"])] if show_year else []
     if r.get("rating") and r.get("votes",0):vals.append(f"⭐ {float(r['rating']):.1f}/10 (TMDB)")
     if r.get("genres"):vals.append(", ".join(r["genres"][:3]))
     if r.get("status"):vals.append(r["status"])
@@ -53,7 +53,7 @@ def lines(r,full=False):
         if r.get("countries"):extras.append(", ".join(r["countries"]))
         if r.get("language"):extras.append("Original language: "+r["language"])
         if extras:s+="\n"+e(" · ".join(extras))
-    if r.get("overview"):s+="\n"+e(r["overview"][:550 if full else 240])
+    if r.get("overview"):s+=("\n" if s else "")+e(r["overview"][:550 if full else 240])
     return s
 class SeriesCard(str):
     """Text plus explicit image intent; existing two-value screen API stays intact."""
@@ -68,7 +68,7 @@ async def decorate(ctx,sid,uid,text,rows,group=False):
     r=match(await ctx.series_catalog.get_show(sid))
     if not r:return SeriesCard(text,sid=sid),rows
     # Keep captions comfortably inside Telegram's 1024-character limit.
-    addition="\n\n"+lines(r)
+    addition="\n\n"+lines(r,show_year=f"({r['premiere_year']})" not in text.split("\n",1)[0])
     if len(text)+len(addition)<=850:text+=addition
     from artwork import image_url,image_style
     settings=await ctx.settings() if hasattr(ctx,"settings") else {}
@@ -76,7 +76,7 @@ async def decorate(ctx,sid,uid,text,rows,group=False):
     return SeriesCard(text,image_url(sid,r,image_style(settings,group)) if images and len(text)<=850 else None,sid=sid),rows
 async def information(ctx,sid,uid,group=False):
     d=await ctx.series_catalog.get_show(sid);r=match(d)
-    if not r or not await enabled(ctx,uid,group):return "Series information is unavailable or hidden.",[[Btn("‹ Back to series",f"ss:show:{sid}")]],None
-    t=f"<b>{html.escape(d['title'])} ({r['premiere_year']})</b>\n"+lines(r,True)+"\n\nMetadata provided by TMDB."
+    if not r or not await enabled(ctx,uid,group):return "Series information is unavailable.",[[Btn("‹ Back to series",f"ss:show:{sid}")]],None
+    t=f"<b>{html.escape(d['title'])} ({r['premiere_year']})</b>\n"+lines(r,True,show_year=False)+"\n\nSeries information: TMDB."
     rows=[[Btn("View on TMDB",url=f"https://www.themoviedb.org/tv/{r['tmdb']}")],[Btn("‹ Back to series",f"ss:show:{sid}"),Btn("Close","ss:close")]]
     return t,rows,poster(r)
