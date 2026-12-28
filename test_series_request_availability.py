@@ -259,3 +259,25 @@ class HandlerTests(Fixture):
         self.assertEqual(client.send_message.await_count,0)
         await reconcile_requests_once(self.ctx,client)
         self.assertEqual(client.send_message.await_count,3)
+
+
+class AdminRequestLookupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_full_title_exact_and_opaque_key(self):
+        from request_resolution import find_admin_request
+        st = MemoryStore()
+        await st.add_request("michael", "Michael", 1)
+        await st.add_request("michael jackson", "Michael Jackson", 2)
+        await st.add_request("rq-opaque", "A Very Long Title", 3)
+        self.assertEqual([r["key"] for r in await find_admin_request(st, "michael jackson")], ["michael jackson"])
+        self.assertEqual([r["key"] for r in await find_admin_request(st, "MICHAEL JACKSON")], ["michael jackson"])
+        self.assertEqual([r["key"] for r in await find_admin_request(st, "A Very Long Title")], ["rq-opaque"])
+        self.assertEqual([r["key"] for r in await find_admin_request(st, "rq-opaque")], ["rq-opaque"])
+        self.assertEqual(await find_admin_request(st, "jackson"), [])
+        self.assertTrue((await st.get_request("michael"))["open"])
+
+    async def test_ambiguous_titles_are_not_guessed(self):
+        from request_resolution import find_admin_request
+        st = MemoryStore()
+        await st.add_request("first-id", "Same Title", 1)
+        await st.add_request("second-id", "Same Title", 2)
+        self.assertEqual({r["key"] for r in await find_admin_request(st, "Same Title")}, {"first-id", "second-id"})
