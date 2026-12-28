@@ -54,3 +54,29 @@ async def deliver_resolution_notices(ctx, client, cap=60):
             await ctx.store.record_resolution_notice(req,uid)
             await asyncio.sleep(.05)
         await ctx.store.finish_resolution_notices(req)
+
+
+async def find_admin_request(store, title):
+    """Resolve a full request key or an unambiguous full displayed title."""
+    from normalize import normalize
+    title = title.strip()
+    if not title:
+        return []
+    exact = await store.get_request(title)
+    if exact:
+        return [exact]
+    norm = normalize(title)
+    if not norm:
+        return []
+    found = []
+    after = None
+    while True:
+        batch = await store.scan_open_requests(after, 100)
+        for req in batch:
+            if normalize(req["text"]) == norm:
+                found.append(req)
+                if len(found) >= 6:
+                    return found
+        if len(batch) < 100:
+            return found
+        after = batch[-1]["key"]
