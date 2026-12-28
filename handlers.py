@@ -353,15 +353,29 @@ async def _supporter_reply(ctx, client, m):
             await m.reply_text('Reply to the custom request prompt with 1–20 valid titles, one per line, up to 80 characters each. Nothing was submitted.')
             return True
         seen = set(); submitted = duplicates = notification_failed = failed = 0
+        redirects=[]
         for title in titles:
             if getattr(ctx, 'series_catalog', None) is not None:
-                from series_handlers import _request_key
-                shorthand = re.fullmatch(r"(.+?)\s+S(\d{1,4})(?:E(\d{1,5}))?", title, re.I)
-                if shorthand:
-                    title = f"{shorthand[1]} Season {int(shorthand[2])}" + (f" Episode {int(shorthand[3])}" if shorthand[3] else "")
-                key = _request_key(title)
-            else:
-                key = _film_request_key(title)
+                from series_handlers import _request_key,submit_series_request
+                key=_request_key(title)
+                if key in seen:
+                    duplicates+=1
+                    continue
+                seen.add(key)
+                try:
+                    decision,added,notified=await submit_series_request(ctx,client,uid,title,custom=True)
+                except Exception:
+                    log.exception("custom series request save failed")
+                    failed+=1
+                    continue
+                if decision.state not in ("allow","partial"):
+                    redirects.append(decision)
+                    continue
+                if not added:duplicates+=1;continue
+                submitted+=1
+                if not notified:notification_failed+=1
+                continue
+            key = _film_request_key(title)
             if key in seen:
                 duplicates += 1
                 continue
@@ -386,6 +400,10 @@ async def _supporter_reply(ctx, client, m):
         if notification_failed:
             note += f" {notification_failed} request(s) are saved and awaiting review."
         await m.reply_text(note + " Reply with more titles to request again.")
+        for decision in redirects:
+            from series_handlers import request_redirect
+            body,rows=request_redirect(ctx,decision)
+            await m.reply_text(body,parse_mode=HTML,reply_markup=kb(rows))
         return True
     kind, cid = match.groups()
     claim = await ctx.store.get_claim(cid)
@@ -1928,6 +1946,20 @@ async def _film_admin(ctx: Ctx, cb, sess: Session, head: str, arg: str, show) ->
 
 
 async def _request(ctx: Ctx, client, cb, sess: Session, group: bool) -> None:
+    if getattr(ctx,"series_catalog",None) is not None:
+        from series_handlers import submit_series_request,request_redirect
+        try:
+            decision,added,_=await submit_series_request(ctx,client,cb.from_user.id,sess.query)
+            if decision.state not in ("allow","partial"):
+                body,rows=request_redirect(ctx,decision)
+                sent=await _send(client,cb.from_user.id,body,rows)
+                await cb.answer("Check your private messages." if sent else "Search again to check the available results.",show_alert=True)
+                return
+            await cb.answer("Requested. I'll message you when it's added." if added else "You're already waiting for this request.",show_alert=True)
+        except Exception:
+            log.exception("series request failed")
+            await cb.answer("Couldn't check or save this request. Please try again.",show_alert=True)
+        return
     qkey = _film_request_key(sess.query) or sess.qkey
     count, new, added = await ctx.store.add_request(qkey, sess.query[:80], cb.from_user.id)
     if added:
@@ -4495,6 +4527,26 @@ async def on_admin_cmd(ctx: Ctx, client, m) -> None:
         await ctx.set_setting("picks_name", name)
         await say(f"The list is now called <b>{escape(name)}</b>.")
     elif cmd == "requests":
+        if args and args[0].lower()=="audit":
+            from collections import Counter
+            from series_request_availability import show_label
+            from series_handlers import classify_series_request
+            reqs=await ctx.store.open_requests(500)
+            counts=Counter()
+            examples=[]
+            for req in reqs:
+                decision=await classify_series_request(ctx,req["text"],req.get("sid"))
+                counts[decision.state]+=1
+                if decision.state=="available" and len(examples)<12:
+                    examples.append(f"• {escape(req['text'])} → {escape(show_label(decision.shows[0]))}")
+            labels={"available":"Matching file evidence","choose":"Ambiguous title","partial":"Partial season or range",
+                    "allow":"Still open / insufficient evidence","unready":"Catalogue loading",
+                    "film":"Film request","invalid":"Invalid request"}
+            lines=["<b>Series request audit — read only</b>",f"Checked {len(reqs)} open requests."]
+            lines += [f"{labels[k]}: {v}" for k,v in sorted(counts.items())]
+            if examples:lines+=["",*examples]
+            await say("\n".join(lines))
+            return
         page = int(args[0]) - 1 if args and args[0].isdigit() else 0
         all_reqs = await ctx.store.open_requests(500)
         total = len(all_reqs)
@@ -4755,29 +4807,16 @@ async def _alias(ctx: Ctx, text: str, say) -> None:
 
 # ---------------------------------------------------------------- background job
 async def requests_job(ctx: Ctx, client, every: int = 600) -> None:
-    """Tell requesters when their film shows up (exact title matches only)."""
+    """Check exact series requests as soon as the catalogue is ready."""
+    from series_handlers import reconcile_requests_once
+    while not ctx.ready:
+        await asyncio.sleep(5)
     while True:
-        await asyncio.sleep(every)
-        if not ctx.ready:
-            continue
         try:
-            for req in await ctx.store.open_requests(200):
-                res = await asyncio.to_thread(ctx.index.search, req["text"])
-                if res.kind == "match" and res.hits[0].match == "exact" and not res.corrected \
-                        and not res.year_relaxed:
-                    label = res.hits[0].film.label
-                    for uid in req["users"]:
-                        try:
-                            await client.send_message(uid, f"<b>{escape(label)}</b> is now available. "
-                                                           "Send me the name to get it.", parse_mode=HTML)
-                        except FloodWait as e:
-                            await asyncio.sleep(e.value + 1)
-                        except Exception:
-                            pass                              # blocked the bot, etc.
-                    await ctx.store.close_request(req["key"])
-                    ctx.stats.add("request_fulfilled")
+            await reconcile_requests_once(ctx,client)
         except Exception:
             log.exception("requests job failed")
+        await asyncio.sleep(every)
 
 
 # ---------------------------------------------------------------- counters and daily summary
