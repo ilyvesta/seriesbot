@@ -1,0 +1,11 @@
+# Series request availability
+
+Every search request, missing-season/episode action and supporter custom batch uses the same read-only assessment of the series catalogue before saving a request. Exact title and release-year matches take precedence; ambiguous identities are not silently selected. A request for a particular episode, range, language, codec, quality or file type is satisfied only by evidence for that precise scope. A whole-season request is not satisfied by a few episode files; an explicit complete pack is required. Unclear wording, issues with existing files, and unsupported version descriptions are left for manual handling. Subtitle files, previews, special/part files, and known missing/mismatched sources do not count as regular video episodes.
+
+Existing requests are checked as soon as the catalogue is ready at startup and every ten minutes thereafter. The job scans up to 500 open requests per pass in key order, wrapping after the final request. Exact available items are archived immediately, independent of Telegram delivery. The same record retains pending notices; up to 60 notices are attempted per pass, with flood waits and transient backoff, permanent failures recorded separately. Pending notices cannot keep fulfilled requests in the active queue. Reviewed film-only titles are redirected to FilmBot if no exact series identity matches, and empty/punctuation-only requests are closed. Unmatched, ambiguous and incomplete requests remain open. No catalogue file is changed or deleted. Evidence establishes indexing, not a guarantee of successful Telegram delivery.
+
+Admin command: `/requests audit` is read-only and reports the current bounded sample's supported, partial, ambiguous and unresolved requests. Neither this audit nor CI performs catalogue writes, file deletion or Telegram notifications. The periodic notices and new-request guard become active only after deployment.
+
+Retain ambiguous or incomplete requests for review. The administrator's audit is capped at 500 open requests; the reconciliation job pages through the full backlog.
+
+Search also distinguishes a bare release year from an episode number. A matching dated show is prioritized; a yearless exact title is offered as a choice. Explicit episode syntax (for example E2026) remains supported. Existing malformed requests are not rewritten automatically.
