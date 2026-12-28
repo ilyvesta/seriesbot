@@ -4570,12 +4570,23 @@ async def on_admin_cmd(ctx: Ctx, client, m) -> None:
             rows.append(nav)
         await say("\n".join(lines), rows=rows)
     elif cmd == "delreq":
-        if not args:
-            await say("Usage: <code>/delreq &lt;key&gt;</code>")
+        from request_resolution import find_admin_request
+        title = " ".join(args).strip()
+        if not title:
+            await say("Usage: <code>/delreq &lt;title or key&gt;</code>")
             return
-        key = args[0]
-        ok = await ctx.store.delete_request(key)
-        await say(f"Request <code>{escape(key)}</code> {'deleted.' if ok else 'not found.'}")
+        matches = await find_admin_request(ctx.store, title)
+        if not matches:
+            await say(f"Request <code>{escape(title)}</code> not found.")
+            return
+        if len(matches) > 1:
+            lines = ["Multiple requests match. Choose the exact request:"]
+            lines.extend(f"• <code>/delreq {escape(r['key'])}</code>" for r in matches)
+            await say("\n".join(lines))
+            return
+        req = matches[0]
+        ok = await ctx.store.delete_request(req["key"])
+        await say(f"Request <code>{escape(req['text'])}</code> {'deleted.' if ok else 'not found.'}")
     elif cmd == "misses":
         rows = await ctx.store.top_misses(15)
         await say("Searches that found nothing:\n" + "\n".join(f"• {escape(k)}  ({n})" for k, n in rows)
