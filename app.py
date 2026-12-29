@@ -182,6 +182,8 @@ async def main() -> None:
     ctx.startup_migration_pending = True
     client = Client("seriesbot", api_id=cfg.api_id, api_hash=cfg.api_hash, bot_token=cfg.bot_token,
                     in_memory=True, workers=20)
+    from cue_runtime import register as register_cue, refresh_commands
+    cue = register_cue(client, ctx)
     handlers.register(client, ctx)
 
     runner = web.AppRunner(web_app(ctx, client))
@@ -196,20 +198,7 @@ async def main() -> None:
     ctx.bot_id = bot.id
     log.info("started as @%s", ctx.bot_username)
     try:
-        from pyrogram.types import BotCommand
-        await client.set_bot_commands([
-            BotCommand("start", "Home"),
-            BotCommand("discover", "Discover"),
-            BotCommand("mylist", "Watchlist"),
-            BotCommand("donate", "Support"),
-            BotCommand("supporters", "Supporters"),
-            BotCommand("request", "Supporter requests"),
-            BotCommand("donationclaim", "My donations"),
-            BotCommand("survey", "Survey"),
-            BotCommand("help", "Help"),
-            BotCommand("about", "About"),
-            BotCommand("credits", "Credits"),
-        ])
+        await refresh_commands(client,ctx)
     except Exception:
         log.warning("couldn't set the command menu", exc_info=True)
 
@@ -234,6 +223,7 @@ async def main() -> None:
              asyncio.create_task(handlers.index_worker(ctx, client)),
              asyncio.create_task(handlers.watchdog(ctx, client)),
              asyncio.create_task(handlers.catchup_worker(ctx, client))]
+    tasks.append(asyncio.create_task(cue.run(client)))
     try:
         await idle()
     finally:
