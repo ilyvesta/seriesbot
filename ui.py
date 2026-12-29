@@ -93,6 +93,8 @@ def home_screen(s: dict, name: str, films: int, files: int | None = None, userna
                   [Btn("⚙️ Preferences","ss:prefs:menu")],
                   [Btn("Discover","dc"),Btn("How it works","nav:help"),Btn("About","nav:about")],
                   [Btn("💛 Support / Donate", "nav:donate"), Btn("🌟 Supporters Wall", "dn:wall")]]
+    if s.get("cue_enabled") and s.get("cue_public"):
+        rows.insert(2, [Btn("Play Cue", "cue:play")])
     film_bot = (s.get("film_bot") or "EricRohmerBot").lstrip("@")
     if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{4,31}", film_bot):
         rows.append([Btn("🎬 Films", url=f"https://t.me/{film_bot}")])
