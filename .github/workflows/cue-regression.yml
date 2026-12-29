@@ -1,0 +1,25 @@
+name: Cue daily game regression
+on:
+  pull_request:
+    paths:
+      - 'cue_*.py'
+      - 'test_cue.py'
+      - 'app.py'
+      - 'ui.py'
+      - 'requirements.txt'
+      - '.github/workflows/cue-regression.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m py_compile cue_game.py cue_runtime.py app.py ui.py
+      - run: python -m unittest test_cue test_series_public_ux -v
