@@ -21,11 +21,17 @@ SCRIPTED={10759,16,35,80,18,10751,10762,9648,10765,10768,37}
 UNSCRIPTED={10763,10764,10766,10767}
 
 EXCEPTIONS={"the graham norton show","graham norton show","saturday night live"}
+VERIFIED_REALITY={249522}  # Beast Games, exact provider identity
 EXCLUDED_GENRES={10766,10767}  # Soap, Talk, even with Drama/Comedy
 EXCLUDED_TITLES={"watch what happens live with andy cohen","the daily show",
                  "late night with seth meyers","jimmy kimmel live!","el hormiguero",
                  "the young and the restless","beyond the gates","eastenders",
                  "tomorrow is ours","ici tout commence"}
+
+def competitive_reality(row):
+    genres=set(row.get("genre_ids") or [g.get("id") for g in row.get("genres",[]) if isinstance(g,dict)])
+    ranks=(row.get("trending") or {}).values()
+    return 10764 in genres and (row.get("tmdb",row.get("id")) in VERIFIED_REALITY or any(type(r) is int and 1<=r<=20 for r in ranks))
 
 def relevant(row):
     title=str(row.get("name") or row.get("title") or "").strip().casefold()
@@ -34,7 +40,7 @@ def relevant(row):
     genres=set(row.get("genre_ids") or [g.get("id") for g in row.get("genres",[]) if isinstance(g,dict)])
     if genres & EXCLUDED_GENRES:return False
     if str(row.get("type") or "").casefold() in {"talk show","soap opera"}:return False
-    return not (genres & UNSCRIPTED and not genres & SCRIPTED)
+    return competitive_reality(row) or not (genres & UNSCRIPTED and not genres & SCRIPTED)
 
 
 
@@ -125,7 +131,7 @@ async def discover(api,now=None,pinned=(),anime_only=False):
         for i,r in enumerate(data.get("results",[]),1):
             if type(r.get("id")) is int and not r.get("adult"):
                 trends.setdefault(r["id"],{})[window]=i
-                if relevant(r) and (not anime_only or is_anime(r)):trending_rows[r["id"]]=r
+                if relevant({**r,"trending":trends[r["id"]]}) and (not anime_only or is_anime(r)):trending_rows[r["id"]]=r
     for page in range(1,(3 if anime_only else MAX_PAGES)+1):
         data=await api.get("discover/tv",{"air_date.gte":start.isoformat(),"air_date.lte":end.isoformat(),
                     "sort_by":"popularity.desc","include_adult":"false","timezone":"Africa/Lagos","with_genres":"16" if anime_only else "|".join(map(str,sorted(SCRIPTED))),"page":page,**({"with_origin_country":"JP"} if anime_only else {})})
@@ -144,10 +150,10 @@ async def discover(api,now=None,pinned=(),anime_only=False):
     # Explicitly tracked productions are checked even outside the discovery pages.
     ids=list(pinned_ids)
     # The exceptions can be absent from scripted discover results.
-    for title in (() if anime_only else ("The Graham Norton Show","Saturday Night Live")):
+    for title in (() if anime_only else ("The Graham Norton Show","Saturday Night Live","Beast Games")):
         found=await api.get("search/tv",{"query":title,"include_adult":"false"})
         match=next((r for r in found.get("results",[]) if str(r.get("name","")).casefold()==title.casefold() and type(r.get("id")) is int),None)
-        if match and match["id"] not in ids:ids.append(match["id"])
+        if match and (title!="Beast Games" or match["id"] in VERIFIED_REALITY) and match["id"] not in ids:ids.append(match["id"])
     if anime_only:
         # Prioritize date-constrained discovery rather than older trending anime.
         ids += [r["id"] for r in sorted(candidates.values(),key=lambda r:(-popularity(r),r["id"])) if r["id"] not in ids]
@@ -159,7 +165,7 @@ async def discover(api,now=None,pinned=(),anime_only=False):
     ids=ids[:60 if anime_only else MAX_SHOWS]
     async def details(tid):
         d=await api.get("tv/"+str(tid))
-        if d.get("id")!=tid or d.get("adult") or not relevant(d) or (anime_only and not is_anime(d)):return None
+        if d.get("id")!=tid or d.get("adult") or not relevant({**d,"trending":trends.get(tid,{})}) or (anime_only and not is_anime(d)):return None
         season_ids=set()
         for k in ("last_episode_to_air","next_episode_to_air"):
             e=d.get(k) or {}; sn=e.get("season_number")
@@ -267,7 +273,7 @@ def briefing_rows(data,rows,now=None):
         high_volume=max_episode>200 or (len(dates)>6 and len(items)>8)
         if not pinned:
             if normalize(show.get("title")) in BRIEFING_EXCLUDED:continue
-            if genres & UNSCRIPTED and normalize(show.get("title")) not in EXCEPTIONS:continue
+            if genres & UNSCRIPTED and normalize(show.get("title")) not in EXCEPTIONS and not competitive_reality(show):continue
             if high_volume:continue
             if max_season>15 and not (active and trending):continue
             if not (trending or active or premiere):continue

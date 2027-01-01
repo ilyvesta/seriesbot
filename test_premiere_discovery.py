@@ -73,3 +73,28 @@ class DigestPreviewOrder(unittest.TestCase):
         self.assertEqual(preview_digest({**draft,"order":["high","low"],"manual_order":False},render)["selected"],2)
         with self.assertRaisesRegex(RuntimeError,"invalid"):
             preview_digest({**draft,"order":["low","low"]},render)
+
+
+class CurrentReality(unittest.IsolatedAsyncioTestCase):
+    async def test_beast_games_and_trending_reality_discovery(self):
+        from release_schedule import relevant
+        reality={"id":249522,"name":"Beast Games","genre_ids":[10764]}
+        self.assertTrue(relevant(reality))
+        self.assertFalse(relevant({**reality,"id":111}))
+        self.assertTrue(relevant({**reality,"id":111,"trending":{"week":3}}))
+        self.assertFalse(relevant({**reality,"id":111,"genre_ids":[10764,10767],"trending":{"week":3}}))
+        class API:
+            calls=0
+            async def get(self,path,params=None):
+                if path.startswith("trending/") or path=="discover/tv":return {"results":[],"total_pages":1}
+                if path=="search/tv":return {"results":[reality] if params["query"]=="Beast Games" else []}
+                if path=="tv/249522":return {**reality,"genres":[{"id":10764}],"last_episode_to_air":{"season_number":3,"episode_number":7,"air_date":"2026-12-25"}}
+                if path=="tv/249522/season/3":return {"episodes":[]}
+                raise AssertionError(path)
+        data=await discover(API(),NOW)
+        self.assertEqual([r["tmdb"] for r in data["shows"]],[249522])
+        show=data["shows"][0]
+        rows=[{**show["episodes"][0],"status":"available","sid":"53bd3c6f1ef3","popularity":50}]
+        self.assertEqual(len(briefing_rows(data,rows,NOW)),1)
+        rows[0]["episode"]=801
+        self.assertEqual(briefing_rows(data,rows,NOW),[])
