@@ -577,7 +577,9 @@ async def _joined(ctx: Ctx, client, cb) -> None:
             await edit_of(msg)("That movie is no longer available.")
             return
         await edit_of(msg)("Thanks. Sending the movie…")
-        try: await client.copy_message(chat_id=msg.chat.id,from_chat_id=int(movie["channel"]),message_id=int(movie["message_id"]))
+        try:
+            import series_handlers
+            await series_handlers.deliver_linked_movie(ctx,client,msg.chat.id,movie)
         except Exception:
             log.exception("linked movie delivery failed")
             await client.send_message(msg.chat.id,"I couldn't retrieve that movie from its source channel. Please report this item.")
@@ -635,7 +637,8 @@ async def _resume_after_join(ctx: Ctx, client, uid: int, chat: int) -> None:
             movie = await ctx.series_catalog.movies.find_one({"_id": pend["uid"]})
             if movie:
                 await show("Thanks for joining. Sending the movie…")
-                await client.copy_message(chat_id=uid, from_chat_id=int(movie["channel"]), message_id=int(movie["message_id"]))
+                import series_handlers
+                await series_handlers.deliver_linked_movie(ctx,client,uid,movie)
         elif pend["type"] == "file":
             rec = await ctx.store.get_file(pend["uid"])
             if rec:
@@ -1320,7 +1323,9 @@ async def cmd_start(ctx: Ctx, client, m) -> None:
             await m.reply_text("That movie isn't available any more.")
             return
         if await require_join(ctx,client,uid,reply_to(m),{"type":"series_movie","uid":arg[3:]}): return
-        try: await client.copy_message(chat_id=m.chat.id,from_chat_id=int(movie["channel"]),message_id=int(movie["message_id"]))
+        try:
+            import series_handlers
+            await series_handlers.deliver_linked_movie(ctx,client,m.chat.id,movie)
         except Exception:
             log.exception("linked movie start delivery failed")
             await m.reply_text("I couldn't retrieve that movie from its source channel. Please report this item.")
@@ -3321,7 +3326,10 @@ async def on_admin_cmd(ctx: Ctx, client, m) -> None:
 
             async def _job():
                 try:
-                    if only_skipped and "anime" in [a.lower() for a in args]:
+                    if only_skipped and "movies" in [a.lower() for a in args]:
+                        from franchise_movies import repair
+                        await repair(ctx, client, progress, dry=dry)
+                    elif only_skipped and "anime" in [a.lower() for a in args]:
                         await series_handlers.reparse_anime_skips(ctx, client, progress, dry=dry)
                     elif only_skipped:
                         await series_handlers.reparse_skipped_only(ctx, client, progress)

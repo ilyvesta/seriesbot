@@ -1116,6 +1116,10 @@ def parse_series(raw: str, rules=None) -> SeriesParsed:
     are marked and must be corroborated by the catalogue at ingestion/repair."""
     from layouts175 import parse_layout, opaque
     raw=(raw or '').strip()
+    from franchise_movies import read_movie
+    movie=read_movie(raw)
+    if movie:
+        return SeriesParsed(raw=raw,kind='none',show=movie[0],hint='franchise_movie',ext=raw.rsplit('.',1)[-1].upper())
     # This explicit uploader layout repeats the episode before the show name.
     # Strip it only when both episode labels agree, never for ordinary numeric titles.
     repeated_heroes=re.fullmatch(r'(?i)(@Tamilcartoontv1[ ]+)([0-9]{1,4})(dragonball[ ]+heroes[ ]+ep[ ]*([0-9]{1,4})\.(?:mkv|mp4|webm))',raw)

@@ -719,6 +719,21 @@ async def episode_screen(ctx,sid,season,episode,back_results=False,back_discover
     title=files[0].show if files else "Series"
     return f"<b>{_e(title)} · {_e(_season_label(season))} · E{episode:02d}</b>",rows
 
+async def deliver_linked_movie(ctx, client, chat_id, movie, quiet=False):
+    from franchise_movies import movie_to_file
+    rec=movie_to_file(movie)
+    if rec:
+        return await deliver_file(ctx,client,chat_id,rec,quiet=quiet)
+    # Legacy admin-linked films did not have a reusable file ID.
+    try:
+        await client.copy_message(chat_id=chat_id,from_chat_id=int(movie["channel"]),message_id=int(movie["message_id"]))
+        return True
+    except Exception:
+        if not quiet:
+            await client.send_message(chat_id,"I couldn't retrieve that movie. Please report this item.")
+        return False
+
+
 async def movies_screen(ctx,sid):
     show=await ctx.series_catalog.get_show(sid)
     movies=await ctx.series_catalog.show_movies(sid)
@@ -1620,14 +1635,14 @@ async def callback(ctx,client,cb,head,arg):
                 import handlers
                 if not await handlers.missing_channels(ctx,client,uid):
                     try:
-                        await client.copy_message(chat_id=uid,from_chat_id=int(movie["channel"]),message_id=int(movie["message_id"]))
-                        await cb.answer("Movie sent to your DM ✅"); return True
+                        if await deliver_linked_movie(ctx,client,uid,movie,quiet=True):
+                            await cb.answer("Movie sent to your DM ✅"); return True
                     except Exception:
                         pass
                 username=(getattr(ctx,"bot_username","") or "").lstrip("@")
                 await cb.answer(url=f"https://t.me/{username}?start=sm_{arg}"); return True
             await cb.answer("Sending movie…")
-            try: await client.copy_message(chat_id=uid,from_chat_id=int(movie["channel"]),message_id=int(movie["message_id"]))
+            try: await deliver_linked_movie(ctx,client,uid,movie)
             except Exception:
                 log.exception("linked series movie delivery failed")
                 await client.send_message(uid,"I couldn't retrieve that movie from its source channel. Please report this item.")

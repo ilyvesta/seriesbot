@@ -138,6 +138,8 @@ def classify_text(name: str, caption: str = "", parsed=None, known_show: bool = 
     base = (name or "").strip()
     if not base or is_generic_media_name(base):           # a generic filename falls back to the caption
         base = (caption or "").strip() or base
+    if hint == "franchise_movie":
+        return Classification(FILM, hint, getattr(parsed, "show", ""))
     if hint in ("music_video","ambiguous_crossover","extras_or_featurette"):
         return Classification(AMBIGUOUS, hint, title_guess(base)[0])
     if hint == "episode_title_only":

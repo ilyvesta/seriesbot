@@ -289,13 +289,16 @@ def _resolve_parsed(name: str, caption: str, promos=(), rules=None):
     promos=effective_promos(promos)
     name=(name or "").strip(); caption=(caption or "").strip()
     generic_name = is_generic_media_name(name)
+    from franchise_movies import read_movie
+    if read_movie(name):
+        return parse_series(name, rules=rules), generic_name
     if "." in name and name.rsplit(".",1)[-1].lower() in NON_INDEXABLE_EXTS - SUB_EXTS:
         return parse_series(name, rules=rules), generic_name
     if generic_name:
         parsed=_parse_series_text(caption,promos,rules=rules) if caption else parse_series("",rules=rules)
     else:
         parsed=parse_series(_strip_custom_promos(name or caption,promos), rules=rules)
-    if parsed.hint in ("non_video_file", "year_collision", "music_video", "ambiguous_crossover", "extras_or_featurette"):
+    if parsed.hint in ("non_video_file", "year_collision", "music_video", "ambiguous_crossover", "extras_or_featurette", "franchise_movie"):
         return parsed, generic_name
     if parsed.kind not in ("episode", "pack") and caption:
         from_caption = _parse_series_text(caption,promos,rules=rules)
@@ -523,6 +526,7 @@ class MongoSeriesCatalog:
         await self.aliases.create_index("sid")
         await self.movies.create_index([("sid",1),("indexed_at",-1)])
         await self.movies.create_index([("channel",1),("message_id",1)],unique=True)
+        await self.movies.create_index("media_uid", sparse=True)
     @asynccontextmanager
     async def _catalogue_write(self, operation="catalogue.write"):
         from multidb import FederatedDB
@@ -859,7 +863,11 @@ class MongoSeriesCatalog:
         if not payloads: return 0
         from pymongo import UpdateOne
         ops=[]
+        from franchise_movies import read_movie, link_payload
         for p in payloads:
+            if read_movie(p.get("file_name")):
+                outcome=await link_payload(self,p)
+                if outcome in ("linked","known","moved"): continue
             ch=int(p["chat_id"]); mid=int(p["message_id"])
             name=p.get("file_name") or p.get("caption") or "(no filename)"
             cls=await self.classify_skip(p.get("file_name") or "",p.get("caption") or "",promos)
@@ -870,6 +878,15 @@ class MongoSeriesCatalog:
     async def add_skip(self,m,reason=None,promos=()):
         media=getattr(m,"document",None) or getattr(m,"video",None) or getattr(m,"audio",None)
         fname=getattr(media,"file_name",None) or ""; cap=getattr(m,"caption",None) or ""
+        from franchise_movies import read_movie, link_payload
+        if read_movie(fname):
+            from media_reference import media_id
+            uid=getattr(media,"file_unique_id",None)
+            payload={"file_name":fname,"file_unique_id":uid,"file_id":media_id(m,uid),
+                "file_size":getattr(media,"file_size",0),"caption":cap,"chat_id":m.chat.id,"message_id":m.id,
+                "media_kind":"document" if getattr(m,"document",None) else "video" if getattr(m,"video",None) else "audio"}
+            if await link_payload(self,payload) in ("linked","known","moved"):
+                return Classification(FILM,"franchise_movie",read_movie(fname)[0])
         cls=await self.classify_skip(fname,cap,promos)
         await self.skips.update_one({"_id":f"{m.chat.id}:{m.id}"},{"$set":{"channel":m.chat.id,"message_id":m.id,**self._skip_fields(fname or cap,cls),"at":time.time()}},upsert=True)
         return cls
@@ -1084,7 +1101,10 @@ class MongoSeriesCatalog:
         await self.progress.update_one({"uid":int(uid),"sid":str(sid)},{"$set":{"season":int(season),"episode":int(episode),"resolution":resolution,"updated":time.time()}},upsert=True)
     @_catalogue_mutation
     async def remember_media_id(self,uid,file_id):
-        if file_id:await self.files.update_one({"_id":uid},{"$set":{"tg_file_id":file_id}})
+        if file_id:
+            result=await self.files.update_one({"_id":uid},{"$set":{"tg_file_id":file_id}})
+            if not getattr(result,"matched_count",0):
+                await self.movies.update_many({"media_uid":uid},{"$set":{"tg_file_id":file_id}})
 
     @_catalogue_mutation
     async def remove_file(self,uid):
@@ -1209,7 +1229,11 @@ class MongoSeriesCatalog:
         _, _, targets, _, _ = await snapshot(self, {str(sid)})
         return targets.get(str(sid),str(sid))
     async def get_file(self, uid: str):
-        d=await self.files.find_one({"_id":uid}); return SeriesFile.from_doc(d) if d else None
+        d=await self.files.find_one({"_id":uid})
+        if d: return SeriesFile.from_doc(d)
+        from franchise_movies import movie_to_file
+        movie=await self.movies.find_one({"media_uid":uid})
+        return movie_to_file(movie) if movie else None
     @_catalogue_mutation
     async def merge_show_ids(self, survivor: str, removed: list[str], title: str, year: int | None):
         removed=list(set(removed)-{survivor})
