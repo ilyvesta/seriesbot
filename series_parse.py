@@ -1116,6 +1116,15 @@ def parse_series(raw: str, rules=None) -> SeriesParsed:
     are marked and must be corroborated by the catalogue at ingestion/repair."""
     from layouts175 import parse_layout, opaque
     raw=(raw or '').strip()
+    # This explicit uploader layout repeats the episode before the show name.
+    # Strip it only when both episode labels agree, never for ordinary numeric titles.
+    repeated_heroes=re.fullmatch(r'(?i)(@Tamilcartoontv1[ ]+)([0-9]{1,4})(dragonball[ ]+heroes[ ]+ep[ ]*([0-9]{1,4})\.(?:mkv|mp4|webm))',raw)
+    if repeated_heroes and int(repeated_heroes[2])==int(repeated_heroes[4]) and int(repeated_heroes[4])>0:
+        repaired=parse_series(repeated_heroes[1]+repeated_heroes[3],rules)
+        if (repaired.kind=='episode' and _fold(repaired.show)=='dragonball heroes'
+            and repaired.season==0 and repaired.episodes==(int(repeated_heroes[4]),)
+            and repaired.year is None and not repaired.special and not repaired.part and not repaired.absolute):
+            return replace(repaired,raw=raw,rule_hits=(*repaired.rule_hits,'dragonball_repeated_episode'))
     # Observed ADrama export: the number after the explicit year and before
     # the codec/HDTV tail is a quality label missing its p. Never remove a
     # bare number from an ordinary title. Re-use the normal parser on the
