@@ -3321,7 +3321,9 @@ async def on_admin_cmd(ctx: Ctx, client, m) -> None:
 
             async def _job():
                 try:
-                    if only_skipped:
+                    if only_skipped and "anime" in [a.lower() for a in args]:
+                        await series_handlers.reparse_anime_skips(ctx, client, progress, dry=dry)
+                    elif only_skipped:
                         await series_handlers.reparse_skipped_only(ctx, client, progress)
                     else:
                         await series_handlers.reparse_catalog(ctx, client, progress, dry=dry, recheck=recheck, resume=resume)

@@ -3670,6 +3670,81 @@ async def skip_clear_report(ctx, code, confirm_count=None):
 # ---------------------------------------------------------------------------------------------
 # /reparse skipped (only the skipped posts), /singleshows, /mergewwe
 # ---------------------------------------------------------------------------------------------
+async def reparse_anime_skips(ctx, client, progress_message, dry=False):
+    """Recover only verified AV anime filenames, without relabelling other skips.
+
+    Re-read the original post, retain the original season/episode, and use
+    the normal catalogue insertion/deduplication path. Missing posts remain
+    in review. Re-running is safe; no Telegram posts are deleted.
+    """
+    from series_catalog import _resolve_parsed, from_message_catalogue, _parse_series_text
+    cat=ctx.series_catalog
+    settings=await ctx.settings()
+    promos=settings.get("series_promos",[])
+    rules=settings.get("parser_rules")
+    checked=eligible=added=known=dupes=held=0
+    async for docs in cat.iter_skips(category="unrecognised_series",query="[ΛV]",batch=100):
+        for d in docs:
+            if ctx.maintenance_stop.is_set(): break
+            checked+=1
+            name=d.get("name") or ""
+            expected,_=_resolve_parsed(name,"",promos,rules=rules)
+            if ("repair_original" in d or expected.kind!="episode" or
+                    "av_anime_episode" not in expected.rule_hits):
+                held+=1; continue
+            eligible+=1
+            if dry: continue
+            ch,mid=int(d["channel"]),int(d["message_id"])
+            try:
+                m=await client.get_messages(ch,mid)
+                if isinstance(m,list): m=next((x for x in m if getattr(x,"id",None)==mid),None)
+                media=getattr(m,"document",None) or getattr(m,"video",None)
+                if (not media or getattr(m,"empty",False) or
+                        getattr(getattr(m,"chat",None),"id",None)!=ch or
+                        getattr(m,"id",None)!=mid or getattr(media,"file_name",None)!=name):
+                    held+=1; continue
+                rec=await from_message_catalogue(cat,m,promos=promos,rules=rules)
+                target=(show_id(expected.show,expected.year),expected.season,expected.episodes)
+                if not rec or (rec.sid,rec.season,rec.episodes)!=target:
+                    held+=1; continue
+                cp=_parse_series_text(rec.caption,promos,rules=rules) if rec.caption else None
+                accepted_titles={normalize(expected.show)}
+                if normalize(expected.show)==normalize("Dragon Ball Super: Beerus"):
+                    accepted_titles.add(normalize("Dragon Ball Beerus"))
+                if cp and cp.kind in ("episode","pack") and cp.show and cp.explicit and (
+                        normalize(cp.show) not in accepted_titles
+                        or cp.episodes!=expected.episodes or (cp.season and cp.season!=expected.season)):
+                    held+=1; continue
+                async with cat._catalogue_write("repair.anime.skip"):
+                    current=await cat.skips.find_one({"_id":d["_id"]})
+                    if (not current or current.get("category")!="unrecognised_series" or
+                            current.get("name")!=name or "repair_original" in current):
+                        held+=1; continue
+                    canon=await cat.canonicalize_record(rec)
+                    if (canon.sid,canon.season,canon.episodes)!=target or canon.manual_title:
+                        held+=1; continue
+                    old=await cat.get_file(rec.uid)
+                    if old and (old.sid,old.season,old.episodes)!=target:
+                        held+=1; continue
+                    a,k,dup=await cat.add([rec])
+                    added+=a; known+=k; dupes+=dup
+                    if k:
+                        # The exact unique file already exists at the verified
+                        # identity and numbering; clear only this stale skip.
+                        await cat.skips.delete_many({"_id":d["_id"],"name":name,
+                            "category":"unrecognised_series","repair_original":{"$exists":False}})
+            except Exception:
+                log.warning("Anime skipped recovery held a post",exc_info=True)
+                held+=1
+        if ctx.maintenance_stop.is_set(): break
+    status="Preview" if dry else ("Stopped" if ctx.maintenance_stop.is_set() else "Complete")
+    await progress_message.edit_text(
+        f"Anime skipped recovery · {status}\nChecked {checked:,} · eligible {eligible:,}\n"
+        f"Indexed {added:,} · already present {known:,} · duplicate copies {dupes:,} · held {held:,}\n"
+        + ("No catalogue writes. Run /reparse skipped anime to recover." if dry else "No Telegram posts deleted."))
+    return {"checked":checked,"eligible":eligible,"added":added,"known":known,"duplicates":dupes,"held":held}
+
+
 async def reparse_skipped_only(ctx, client, progress_message):
     """Re-read ONLY the skipped records with the current parser.
 
