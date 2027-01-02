@@ -36,3 +36,31 @@ class DragonBallRegistry(unittest.TestCase):
         self.assertTrue(all(x['target']==extra[0]['target'] for x in extra))
         self.assertEqual(split_batches(all_entries)[:-1],split_batches(old)[:-1])
         self.assertEqual(split_batches(all_entries)[-1],split_batches(old)[-1]+extra)
+
+
+class AVAnimeLayout(unittest.TestCase):
+    def test_observed_anime_recovery(self):
+        from series_catalog import _resolve_parsed, show_id
+        for raw_title, title, episodes in (
+            ('Dragon Ball Beerus','Dragon Ball Super: Beerus',range(1,13)),
+            ('Spirit Circle','Spirit Circle',range(1,8)),
+            ('The Reincarnated Elf','The Reincarnated Elf',range(1,2)),
+        ):
+            for ep in episodes:
+                for quality in ('480p','720p','1080p'):
+                    raw=f'[ΛV] Ep-{ep:02d} S1 {raw_title} [Sub] [{quality}].mkv'
+                    p,_=_resolve_parsed(raw,'')
+                    self.assertEqual((p.kind,p.show,p.season,p.episodes,p.resolution),('episode',title,1,(ep,),quality))
+                    self.assertIn('av_anime_episode',p.rule_hits)
+                    self.assertNotIn('parent_required',p.rule_hits)
+                    if raw_title=='Dragon Ball Beerus':
+                        self.assertEqual(show_id(p.show,p.year),'7721bcc9e99b')
+
+    def test_unverified_layouts_do_not_gain_auto_admission(self):
+        for raw in ('[ΛV] Ep-01 S1 Some Show.mkv',
+                    '[ΛV] Ep-01 S1 Some Show E02 [Sub] [720p].mkv',
+                    '[ΛV] Ep-01 S1 Some Show Movie [Sub] [720p].mkv',
+                    '[ΛV] Ep-00 S1 Some Show [Sub] [720p].mkv',
+                    '[ΛV] Ep-01 S0 Some Show [Sub] [720p].mkv',
+                    '[ΛV] Ep-01 S1 Some Show [Sub] [720p].srt'):
+            self.assertNotIn('av_anime_episode',parse_series(raw).rule_hits)

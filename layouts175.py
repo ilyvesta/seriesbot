@@ -11,7 +11,7 @@ SEP = r'[ ._-]+'
 VIDEO = r'\.(?:mkv|mp4|avi|flv|webm|mov|ts)(?:\.(?:mkv|mp4|avi))?$'
 NEW_RULES = frozenset({'numbered_eng_sub','fanszz_double','thai_finale','episode_title_family',
     'british_series','advance_bravely_export','contextual_promo','explicit_episode_range',
-    'lettered_episode','absolute_known_title','glued_episode_quality','reversed_season_episode',
+    'lettered_episode','absolute_known_title','glued_episode_quality','reversed_season_episode','av_anime_episode',
     'itou_collection','scums_wish_upload','number_of_total','thai_episode_first','repeated_episode_labels','dp_episode_title','audited_export_prefix','video_dimensions','wwf_dated_export','mst3k_episode_film_year'})
 # These are safe for moving numbering only in the precise layouts below.
 SKIP_RULES = NEW_RULES - {'contextual_promo','episode_title_family','wwf_dated_export','video_dimensions','mst3k_episode_film_year'}
@@ -138,6 +138,16 @@ def parse_layout(name):
     if m and 0<int(m[1])<1900: return out('Yemin',0,[int(m[1])],'absolute_known_title',require_parent=True)
     m=re.match(r'(?i)^(.+?)[ ._-]+S(\d{1,2})[ ._-]*E(\d{1,3}?)(2160|1440|1080|720|576|540|480|360)p(?=[ ._-]|$)',s)
     if m: return out(m[1],m[2],[int(m[3])],'glued_episode_quality',require_parent=True)
+    # Verified AV uploader convention: the episode AND season are explicit,
+    # and two trailing bracketed fields delimit the entire show title.
+    # Unlike the older loose layout, a new show does not require a parent.
+    # Reject conflicting markers and bonus/compilation labels.
+    m=re.fullmatch(r'(?i)\[ΛV\]\s*Ep-(\d{1,3})\s+S(\d{1,2})\s+([^\[\]@]+?)\s+\[(?:Sub|Dub|Dual)\]\s+\[(?:360|480|540|720|1080|2160)p\]',s)
+    if m and int(m[1])>0 and int(m[2])>0 and not re.search(r'(?i)\b(?:S\d+|E(?:p)?[- ]*\d+|Season\s+\d+|Episode\s+\d+|Movie|OVA|OAD|Special|Trailer|Preview|Batch|Complete|Part\s+\d+)\b',m[3]):
+        t=clean(m[3])
+        if t.casefold()=='dragon ball beerus':
+            t='Dragon Ball Super: Beerus'
+        return out(t,m[2],[int(m[1])],'av_anime_episode')
     m=re.match(r'(?i)^\[ΛV\]\s*Ep[- ._]*0*(\d{1,3})[ ._-]+S(\d{1,2})[ ._-]+([^\[]+)',s)
     if m: return out(m[3],m[2],[int(m[1])],'reversed_season_episode',require_parent=True)
     m=re.fullmatch(r'(?i)\[Anime Time\]\s*Itou Junji Collection\s*-\s*0*(\d{1,3})',s)
