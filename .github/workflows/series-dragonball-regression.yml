@@ -1,0 +1,23 @@
+name: SeriesBot Dragon Ball identity regression
+on:
+  pull_request:
+    paths:
+      - series_parse.py
+      - group_repair.py
+      - series-group-registry.json
+      - series-group-supplement-20270102.json
+      - test_dragonball_repeated_episode.py
+      - .github/workflows/series-dragonball-regression.yml
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m unittest -v test_dragonball_repeated_episode test_group_repair test_mst3k_repair test_fragment_repair test_wider_parser_audit test_uploader_prefix_guards

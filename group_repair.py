@@ -7,19 +7,29 @@ from pathlib import Path
 import json
 from fragment_repair import VIDEO,digest,guard
 from series_catalog import SeriesFile,duplicate_key,stored_dupe_key
-from series_group_evidence import MAX_GROUP,check_file,entry,identity_hash,file_evidence_hash,validate_manifest
+from series_group_evidence import MAX_GROUP,check_file,entry,identity_hash,file_evidence_hash,validate_manifest,manifest
 
 PATH=Path(__file__).with_name('series-group-registry.json')
+SUPPLEMENT_PATH=Path(__file__).with_name('series-group-supplement-20270102.json')
 MAX_BATCH_FILES=1000
 MAX_BATCH_GROUPS=140
 MAX_PLAN_BYTES=2_000_000
 MAX_DESTINATION_SAMPLE=80
 
 def load_manifest(path=None):
-    path=path or PATH
-    if path.stat().st_size>2_000_000:raise ValueError('Group registry exceeds safe size')
-    obj=json.loads(path.read_text(encoding='utf-8'))
-    return validate_manifest(obj),digest(obj)
+    def read(p):
+        if p.stat().st_size>2_000_000:raise ValueError('Group registry exceeds safe size')
+        obj=json.loads(p.read_text(encoding='utf-8'))
+        return obj,validate_manifest(obj)
+    obj,entries=read(path or PATH)
+    if path is not None:
+        return entries,digest(obj)
+    extra,additional=read(SUPPLEMENT_PATH)
+    # Retain the original batch order, append the bounded addendum, and validate
+    # the combined graph so an older rule cannot chain into a new destination.
+    combined=entries+additional
+    validate_manifest(manifest(combined))
+    return combined,digest({'base':obj,'supplement':extra})
 
 def split_batches(entries):
     result=[];batch=[];files=0
